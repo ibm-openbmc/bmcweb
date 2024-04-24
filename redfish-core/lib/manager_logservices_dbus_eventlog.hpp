@@ -58,8 +58,8 @@ inline void handleManagersDBusEventLogEntryGet(
     }
 
     eventlog_utils::dBusEventLogEntryGet(
-        asyncResp, eventlog_utils::LogServiceParentCollection::Managers,
-        entryId);
+        asyncResp, "EventLog", false,
+        eventlog_utils::LogServiceParentCollection::Managers, entryId);
 }
 
 inline void handleManagersDBusEventLogEntryPatch(

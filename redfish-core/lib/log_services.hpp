@@ -15,6 +15,7 @@
 #include "http_request.hpp"
 #include "http_response.hpp"
 #include "logging.hpp"
+#include "privileges.hpp"
 #include "query.hpp"
 #include "registries/privilege_registry.hpp"
 #include "task.hpp"
@@ -35,6 +36,7 @@
 #include <sdbusplus/unpack_properties.hpp>
 
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <format>
 #include <functional>
@@ -163,6 +165,23 @@ inline void handleSystemsLogServiceCollectionGet(
                                 BMCWEB_REDFISH_SYSTEM_URI_NAME);
         logServiceArray.emplace_back(std::move(hostlogger));
     }
+
+    if constexpr (BMCWEB_REDFISH_DBUS_LOG)
+    {
+        Privileges effectiveUserPrivileges =
+            redfish::getUserPrivileges(*req.session);
+
+        if (isOperationAllowedWithPrivileges({{"ConfigureManager"}},
+                                             effectiveUserPrivileges))
+        {
+            nlohmann::json::object_t item;
+            item["@odata.id"] =
+                boost::urls::format("/redfish/v1/Systems/{}/LogServices/CELog",
+                                    BMCWEB_REDFISH_SYSTEM_URI_NAME);
+            logServiceArray.emplace_back(std::move(item));
+        }
+    }
+
     asyncResp->res.jsonValue["Members@odata.count"] = logServiceArray.size();
 
     constexpr std::array<std::string_view, 1> interfaces = {

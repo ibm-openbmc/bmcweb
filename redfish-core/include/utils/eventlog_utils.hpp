@@ -535,18 +535,20 @@ inline std::string translateSeverityDbusToRedfish(const std::string& s)
 }
 
 inline void fillEventLogLogEntryFromDbusLogEntry(
-    const DbusEventLogEntry& entry, nlohmann::json& objectToFillOut,
-    const std::string& collectionStr, const std::string_view memberId,
-    const std::string& logEntryDescriptor)
+    const std::string& logType, const DbusEventLogEntry& entry,
+    nlohmann::json& objectToFillOut, const std::string& collectionStr,
+    const std::string_view memberId, const std::string& logEntryDescriptor)
 {
     objectToFillOut["@odata.type"] = "#LogEntry.v1_9_0.LogEntry";
-    objectToFillOut["@odata.id"] =
-        boost::urls::format("/redfish/v1/{}/{}/LogServices/EventLog/Entries/{}",
-                            collectionStr, memberId, std::to_string(entry.Id));
+    objectToFillOut["@odata.id"] = boost::urls::format(
+        "/redfish/v1/{}/{}/LogServices/{}/Entries/{}", collectionStr, memberId,
+        logType, std::to_string(entry.Id));
     objectToFillOut["Name"] =
         std::format("{} Event Log Entry", logEntryDescriptor);
     objectToFillOut["Id"] = std::to_string(entry.Id);
-    objectToFillOut["Message"] = entry.Message;
+    objectToFillOut["Message"] =
+        std::format("{} event in subsystem: {}", entry.EventId.substr(0, 8),
+                    entry.Subsystem);
     objectToFillOut["Resolved"] = entry.Resolved;
     std::optional<bool> notifyAction =
         getProviderNotifyAction(entry.ServiceProviderNotify);
@@ -568,15 +570,16 @@ inline void fillEventLogLogEntryFromDbusLogEntry(
     if (entry.Path != nullptr)
     {
         objectToFillOut["AdditionalDataURI"] = boost::urls::format(
-            "/redfish/v1/{}/{}/LogServices/EventLog/Entries/{}/attachment",
-            collectionStr, memberId, std::to_string(entry.Id));
+            "/redfish/v1/{}/{}/LogServices/{}/Entries/{}/attachment",
+            collectionStr, memberId, logType, std::to_string(entry.Id));
     }
 }
 
 inline void afterLogEntriesGetManagedObjects(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    const std::string& collectionStr, const std::string_view memberId,
-    const std::string& logEntryDescriptor, const boost::system::error_code& ec,
+    const std::string& logType, bool hidden, const std::string& collectionStr,
+    const std::string_view memberId, const std::string& logEntryDescriptor,
+    const boost::system::error_code& ec,
     const dbus::utility::ManagedObjectType& resp)
 {
     if (ec)
@@ -624,9 +627,15 @@ inline void afterLogEntriesGetManagedObjects(
             messages::internalError(asyncResp->res);
             return;
         }
+        // Hidden logs are part of CELogs, ignore and continue.
+        // Or, Part of Event Logs, ignore and continue
+        if (hidden != optEntry->Hidden)
+        {
+            continue;
+        }
         fillEventLogLogEntryFromDbusLogEntry(
-            *optEntry, entriesArray.emplace_back(), collectionStr, memberId,
-            logEntryDescriptor);
+            logType, *optEntry, entriesArray.emplace_back(), collectionStr,
+            memberId, logEntryDescriptor);
     }
 
     redfish::json_util::sortJsonArrayByKey(entriesArray, "Id");
@@ -651,13 +660,15 @@ inline void dBusEventLogEntryCollection(
         return;
     }
 
+    std::string logType = "EventLog";
+
     // Collections don't include the static data added by SubRoute
     // because it has a duplicate entry for members
     asyncResp->res.jsonValue["@odata.type"] =
         "#LogEntryCollection.LogEntryCollection";
     asyncResp->res.jsonValue["@odata.id"] =
-        boost::urls::format("/redfish/v1/{}/{}/LogServices/EventLog/Entries",
-                            collectionStr, memberId);
+        boost::urls::format("/redfish/v1/{}/{}/LogServices/{}/Entries",
+                            collectionStr, memberId, logType);
     asyncResp->res.jsonValue["Name"] =
         std::format("{} Event Log Entries", logEntryDescriptor);
     asyncResp->res.jsonValue["Description"] =
@@ -668,19 +679,20 @@ inline void dBusEventLogEntryCollection(
     sdbusplus::object_path path("/xyz/openbmc_project/logging");
     dbus::utility::getManagedObjects(
         "xyz.openbmc_project.Logging", path,
-        [asyncResp, collectionStr, memberId,
-         logEntryDescriptor](const boost::system::error_code& ec,
-                             const dbus::utility::ManagedObjectType& resp) {
-            afterLogEntriesGetManagedObjects(asyncResp, collectionStr, memberId,
+        [asyncResp, collectionStr, memberId, logEntryDescriptor,
+         logType](const boost::system::error_code& ec,
+                  const dbus::utility::ManagedObjectType& resp) {
+            afterLogEntriesGetManagedObjects(asyncResp, logType, false,
+                                             collectionStr, memberId,
                                              logEntryDescriptor, ec, resp);
         });
 }
 
 inline void afterDBusEventLogEntryGet(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    const std::string& collectionStr, const std::string_view memberId,
-    const std::string& logEntryDescriptor, const std::string& entryID,
-    const boost::system::error_code& ec,
+    const std::string& logType, bool hidden, const std::string& collectionStr,
+    const std::string_view memberId, const std::string& logEntryDescriptor,
+    const std::string& entryID, const boost::system::error_code& ec,
     const dbus::utility::DBusPropertiesMap& resp)
 {
     if (ec.value() == EBADR)
@@ -704,13 +716,22 @@ inline void afterDBusEventLogEntryGet(
         return;
     }
 
+    // Hidden logs are part of CELogs, ignore and continue.
+    // Or, Part of Event Logs, ignore and continue
+    if (hidden != optEntry->Hidden)
+    {
+        messages::resourceNotFound(asyncResp->res, "LogEntry", entryID);
+        return;
+    }
+
     fillEventLogLogEntryFromDbusLogEntry(
-        *optEntry, asyncResp->res.jsonValue, collectionStr, memberId,
+        logType, *optEntry, asyncResp->res.jsonValue, collectionStr, memberId,
         logEntryDescriptor);
 }
 
 inline void dBusEventLogEntryGet(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& logType, bool hidden,
     LogServiceParentCollection collection, std::string entryID)
 {
     const std::string collectionStr =
@@ -733,8 +754,8 @@ inline void dBusEventLogEntryGet(
     dbus::utility::getAllProperties(
         "xyz.openbmc_project.Logging",
         "/xyz/openbmc_project/logging/entry/" + entryID, "",
-        std::bind_front(afterDBusEventLogEntryGet, asyncResp, collectionStr,
-                        memberId, logEntryDescriptor, entryID));
+        std::bind_front(afterDBusEventLogEntryGet, asyncResp, logType, hidden,
+                        collectionStr, memberId, logEntryDescriptor, entryID));
 }
 
 inline void dBusEventLogEntryPatch(
@@ -867,5 +888,6 @@ inline void downloadEventLogEntry(
         "xyz.openbmc_project.Logging", entryPath,
         "xyz.openbmc_project.Logging.Entry", "GetEntry");
 }
+
 } // namespace eventlog_utils
 } // namespace redfish
