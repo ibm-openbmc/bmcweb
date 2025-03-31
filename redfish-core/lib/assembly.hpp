@@ -3,6 +3,7 @@
 #pragma once
 
 #include "app.hpp"
+#include "assembly_battery_cm.hpp"
 #include "async_resp.hpp"
 #include "dbus_singleton.hpp"
 #include "dbus_utility.hpp"
@@ -161,6 +162,16 @@ inline void getAssemblyProperties(
         nlohmann::json::json_pointer assemblyJsonPtr(
             "/Assemblies/" + std::to_string(assemblyIndex));
 
+        // Handle special case for tod_battery assembly OEM ReadyToRemove
+        // property NOTE: The following method for the special case of the
+        // tod_battery ReadyToRemove property only works when there is only ONE
+        // adcsensor handled by the adcsensor application.
+        if (sdbusplus::message::object_path(assembly).filename() ==
+            "tod_battery")
+        {
+            getReadyToRemoveOfTodBattery(asyncResp, assemblyIndex);
+        }
+
         dbus::utility::getDbusObject(
             assembly, assemblyInterfaces,
             std::bind_front(afterGetDbusObject, asyncResp, assembly,
@@ -300,16 +311,40 @@ inline void afterHandleChassisAssemblyPatch(
     std::size_t assemblyIndex = 0;
     for (nlohmann::json::object_t& item : assemblyData)
     {
+        const auto& assembly = assemblyList[assemblyIndex];
         std::optional<bool> locationIndicatorActive;
-        if (json_util::readJsonObject(item, asyncResp->res,
-                                      "LocationIndicatorActive",
-                                      locationIndicatorActive))
+        std::optional<bool> readyToRemove;
+        if (json_util::readJsonObject(
+                item, asyncResp->res, "LocationIndicatorActive",
+                locationIndicatorActive, "Oem/OpenBMC/ReadyToRemove",
+                readyToRemove))
         {
             if (locationIndicatorActive.has_value())
             {
-                const auto& assembly = assemblyList[assemblyIndex];
                 setLocationIndicatorActive(asyncResp, assembly,
                                            *locationIndicatorActive);
+            }
+
+            if (readyToRemove.has_value())
+            {
+                // Handle special case for tod_battery assembly OEM
+                // ReadyToRemove property. NOTE: The following method for the
+                // special case of the tod_battery ReadyToRemove property only
+                // works when there is only ONE adcsensor handled by the
+                // adcsensor application.
+                if (sdbusplus::message::object_path(assembly).filename() ==
+                    "tod_battery")
+                {
+                    doBatteryCM(asyncResp, assembly, *readyToRemove);
+                }
+                else
+                {
+                    BMCWEB_LOG_WARNING(
+                        "Property Unknown: ReadyToRemove on Assembly with index: {}",
+                        assemblyIndex);
+                    messages::propertyUnknown(asyncResp->res, "ReadyToRemove");
+                    return;
+                }
             }
         }
         assemblyIndex++;
