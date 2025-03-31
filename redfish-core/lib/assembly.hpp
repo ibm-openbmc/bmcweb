@@ -29,6 +29,8 @@
 #include <sdbusplus/asio/property.hpp>
 #include <sdbusplus/unpack_properties.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <functional>
 #include <iterator>
@@ -132,6 +134,44 @@ inline void afterGetDbusObject(
     }
 }
 
+inline void afterGetReadyToRemoveOfTodBattery(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    std::size_t assemblyIndex, const boost::system::error_code& ec,
+    const dbus::utility::MapperGetObject& /*unused*/)
+{
+    nlohmann::json& assemblyArray = asyncResp->res.jsonValue["Assemblies"];
+    if (ec)
+    {
+        if (ec.value() == boost::system::errc::io_error)
+        {
+            // Battery voltage is not on DBUS so ADCSensor is not
+            // running.
+            nlohmann::json& oemOpenBMC =
+                assemblyArray.at(assemblyIndex)["Oem"]["OpenBMC"];
+            oemOpenBMC["@odata.type"] = "#OpenBMCAssembly.v1_0_0.OpenBMC";
+            oemOpenBMC["ReadyToRemove"] = true;
+            return;
+        }
+        BMCWEB_LOG_ERROR("DBUS response error {}", ec.value());
+        messages::internalError(asyncResp->res);
+        return;
+    }
+    nlohmann::json& oemOpenBMC =
+        assemblyArray.at(assemblyIndex)["Oem"]["OpenBMC"];
+    oemOpenBMC["@odata.type"] = "#OpenBMCAssembly.v1_0_0.OpenBMC";
+    oemOpenBMC["ReadyToRemove"] = false;
+}
+
+inline void getReadyToRemoveOfTodBattery(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    std::size_t assemblyIndex)
+{
+    dbus::utility::getDbusObject(
+        "/xyz/openbmc_project/sensors/voltage/Battery_Voltage", {},
+        std::bind_front(afterGetReadyToRemoveOfTodBattery, asyncResp,
+                        assemblyIndex));
+}
+
 /**
  * @brief Get properties for the assemblies associated to given chassis
  * @param[in] asyncResp - Shared pointer for asynchronous calls.
@@ -160,6 +200,16 @@ inline void getAssemblyProperties(
 
         nlohmann::json::json_pointer assemblyJsonPtr(
             "/Assemblies/" + std::to_string(assemblyIndex));
+
+        // Handle special case for tod_battery assembly OEM ReadyToRemove
+        // property NOTE: The following method for the special case of the
+        // tod_battery ReadyToRemove property only works when there is only ONE
+        // adcsensor handled by the adcsensor application.
+        if (sdbusplus::message::object_path(assembly).filename() ==
+            "tod_battery")
+        {
+            getReadyToRemoveOfTodBattery(asyncResp, assemblyIndex);
+        }
 
         dbus::utility::getDbusObject(
             assembly, assemblyInterfaces,
@@ -235,6 +285,108 @@ inline void handleChassisAssemblyGet(
         std::bind_front(afterHandleChassisAssemblyGet, asyncResp, chassisID));
 }
 
+inline void afterStartOrStopADCSensor(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const boost::system::error_code& ec)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_ERROR("Failed to start or stop ADCSensor:{}", ec.value());
+        messages::internalError(asyncResp->res);
+        return;
+    }
+    messages::success(asyncResp->res);
+}
+
+inline void doStartOrStopADCSensor(
+    const bool start, const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
+{
+    std::string method{"StartUnit"};
+    if (!start)
+    {
+        method = "StopUnit";
+    }
+
+    crow::connections::systemBus->async_method_call(
+        [asyncResp](const boost::system::error_code& ec) {
+            afterStartOrStopADCSensor(asyncResp, ec);
+        },
+        "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager", method,
+        "xyz.openbmc_project.adcsensor.service", "replace");
+}
+
+inline void afterSetFunctionalDoBatteryCM(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const boost::system::error_code& ec)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_ERROR("Failed to set functional property on battery: {} ",
+                         ec.value());
+        messages::internalError(asyncResp->res);
+        return;
+    }
+    doStartOrStopADCSensor(true, asyncResp);
+}
+
+inline void afterGetDbusObjectDoBatteryCM(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& assembly, const boost::system::error_code& ec,
+    const dbus::utility::MapperGetObject& object)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_ERROR("DBUS response error {}", ec.value());
+        messages::internalError(asyncResp->res);
+        return;
+    }
+
+    for (const auto& [serviceName, interfaceList] : object)
+    {
+        auto ifaceIt = std::ranges::find(
+            interfaceList,
+            "xyz.openbmc_project.State.Decorator.OperationalStatus");
+
+        if (ifaceIt == interfaceList.end())
+        {
+            continue;
+        }
+
+        sdbusplus::asio::setProperty(
+            *crow::connections::systemBus, serviceName, assembly,
+            "xyz.openbmc_project.State.Decorator."
+            "OperationalStatus",
+            "Functional", true,
+            [asyncResp](const boost::system::error_code& ec2) {
+                afterSetFunctionalDoBatteryCM(asyncResp, ec2);
+            });
+        return;
+    }
+
+    BMCWEB_LOG_ERROR("No OperationalStatus interface on {}", assembly);
+    messages::internalError(asyncResp->res);
+}
+
+inline void doBatteryCM(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+                        const std::string& assembly, const bool readyToRemove)
+{
+    if (readyToRemove)
+    {
+        // Stop the adcsensor service so it doesn't monitor the battery
+        doStartOrStopADCSensor(false, asyncResp);
+        return;
+    }
+
+    // Find the service that has the OperationalStatus iface, set the
+    // Functional property back to true, and then start the adcsensor service.
+    std::array<std::string_view, 1> interfaces = {
+        "xyz.openbmc_project.State.Decorator.OperationalStatus"};
+    dbus::utility::getDbusObject(
+        assembly, interfaces,
+        std::bind_front(afterGetDbusObjectDoBatteryCM, asyncResp, assembly));
+}
+
 inline void afterHandleChassisAssemblyHead(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& chassisID, const boost::system::error_code& ec,
@@ -300,16 +452,56 @@ inline void afterHandleChassisAssemblyPatch(
     std::size_t assemblyIndex = 0;
     for (nlohmann::json::object_t& item : assemblyData)
     {
+        const auto& assembly = assemblyList[assemblyIndex];
         std::optional<bool> locationIndicatorActive;
-        if (json_util::readJsonObject(item, asyncResp->res,
-                                      "LocationIndicatorActive",
-                                      locationIndicatorActive))
+        std::optional<nlohmann::json::object_t> oem;
+        if (!json_util::readJsonObject(item, asyncResp->res,
+                                       "LocationIndicatorActive",
+                                       locationIndicatorActive, "Oem", oem))
         {
-            if (locationIndicatorActive.has_value())
+            return;
+        }
+
+        if (locationIndicatorActive.has_value())
+        {
+            setLocationIndicatorActive(asyncResp, assembly,
+                                       *locationIndicatorActive);
+        }
+
+        if (oem.has_value())
+        {
+            std::optional<bool> readyToRemove;
+            if (!json_util::readJsonObject(*oem, asyncResp->res,
+                                           "OpenBMC/ReadyToRemove",
+                                           readyToRemove))
             {
-                const auto& assembly = assemblyList[assemblyIndex];
-                setLocationIndicatorActive(asyncResp, assembly,
-                                           *locationIndicatorActive);
+                return;
+            }
+
+            if (!readyToRemove.has_value())
+            {
+                BMCWEB_LOG_WARNING("Property Missing ");
+                messages::propertyMissing(asyncResp->res,
+                                          "OpenBMC/ReadyToRemove");
+                return;
+            }
+
+            // Handle special case for tod_battery assembly OEM ReadyToRemove
+            // property. NOTE: The following method for the special case of the
+            // tod_battery ReadyToRemove property only works when there is only
+            // ONE adcsensor handled by the adcsensor application.
+            if (sdbusplus::message::object_path(assembly).filename() ==
+                "tod_battery")
+            {
+                doBatteryCM(asyncResp, assembly, *readyToRemove);
+            }
+            else
+            {
+                BMCWEB_LOG_WARNING(
+                    "Property Unknown: ReadyToRemove on Assembly with MemberID: {}",
+                    assemblyIndex);
+                messages::propertyUnknown(asyncResp->res, "ReadyToRemove");
+                return;
             }
         }
         assemblyIndex++;
