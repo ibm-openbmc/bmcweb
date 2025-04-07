@@ -19,6 +19,7 @@
 #include "led.hpp"
 #include "logging.hpp"
 #include "oem/ibm/lamp_test.hpp"
+#include "oem/ibm/pcie_topology_refresh.hpp"
 #include "oem/ibm/system_attention_indicator.hpp"
 #include "query.hpp"
 #include "redfish_util.hpp"
@@ -2926,6 +2927,7 @@ inline void handleComputerSystemGet(
         std::bind_front(processComputerSystemGet, asyncResp, systemName));
 }
 
+// NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding)
 struct PatchParams
 {
     std::optional<bool> locationIndicatorActive;
@@ -2948,6 +2950,8 @@ struct PatchParams
     std::optional<bool> lampTest;
     std::optional<bool> partitionSAI;
     std::optional<bool> platformSAI;
+    std::optional<bool> pcieTopologyRefresh;
+    std::optional<bool> savePCIeTopologyInfo;
 };
 
 /**
@@ -3073,6 +3077,16 @@ inline void processComputerSystemPatch(
         setChapData(req, asyncResp, patchParams.chapName,
                     patchParams.chapSecret);
     }
+
+    if (patchParams.pcieTopologyRefresh)
+    {
+        setPCIeTopologyRefresh(req, asyncResp,
+                               *patchParams.pcieTopologyRefresh);
+    }
+    if (patchParams.savePCIeTopologyInfo)
+    {
+        setSavePCIeTopologyInfo(asyncResp, *patchParams.savePCIeTopologyInfo);
+    }
 }
 
 inline void handleComputerSystemPatch(
@@ -3127,7 +3141,9 @@ inline void handleComputerSystemPatch(
             "Oem/IBM/PartitionSystemAttentionIndicator",
             patchParams.partitionSAI,                                         //
             "Oem/IBM/PlatformSystemAttentionIndicator",
-            patchParams.platformSAI))
+            patchParams.platformSAI,                                          //
+            "Oem/IBM/PCIeTopologyRefresh", patchParams.pcieTopologyRefresh,   //
+            "Oem/IBM/SavePCIeTopologyInfo", patchParams.savePCIeTopologyInfo))
     {
         return;
     }
