@@ -21,6 +21,7 @@
 #include "fabric_ports.hpp"
 #include "fan.hpp"
 #include "hypervisor_system.hpp"
+#include "license_service.hpp"
 #include "log_services.hpp"
 #include "manager_diagnostic_data.hpp"
 #include "manager_logservices_dbus_eventlog.hpp"
@@ -198,6 +199,13 @@ RedfishService::RedfishService(App& app)
     if constexpr (BMCWEB_VM_NBDPROXY)
     {
         requestNBDVirtualMediaRoutes(app);
+    }
+
+    if constexpr (BMCWEB_REDFISH_LICENSE)
+    {
+        requestRoutesLicenseService(app);
+        requestRoutesLicenseEntryCollection(app);
+        requestRoutesLicenseEntry(app);
     }
 
     if constexpr (BMCWEB_REDFISH_HOST_LOGGER)

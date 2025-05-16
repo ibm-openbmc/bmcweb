@@ -39,6 +39,7 @@ feature_options = [
     'redfish-dump-log',
     'redfish-health-populate',
     'redfish-host-logger',
+    'redfish-license',
     'redfish-new-powersubsystem-thermalsubsystem',
     'redfish-oem-manager-fan-data',
     'redfish-provisioning-feature',
