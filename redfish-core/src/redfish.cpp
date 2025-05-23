@@ -58,6 +58,7 @@
 #include "systems_logservices_dbus_eventlog.hpp"
 #include "systems_logservices_dump.hpp"
 #include "systems_logservices_hostlogger.hpp"
+#include "systems_logservices_hwisolation.hpp"
 #include "systems_logservices_journal_eventlog.hpp"
 #include "systems_logservices_postcodes.hpp"
 #include "task.hpp"
@@ -179,6 +180,7 @@ RedfishService::RedfishService(App& app)
     }
 
     requestRoutesProcessor(app);
+    requestRoutesSystemHardwareIsolationLogService(app);
     requestRoutesSubProcessors(app);
     requestRoutesOperatingConfig(app);
     requestRoutesMemory(app);
