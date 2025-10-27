@@ -328,6 +328,21 @@ class ConnectionImpl : public Connection
             std::bind_front(&self_t::afterWrite, this, shared_from_this()));
     }
 
+    std::string clientIp() override
+    {
+        return session->clientIp;
+    }
+
+    bool needsAudit() override
+    {
+        return wantsAudit;
+    }
+
+    void clearAudit() override
+    {
+        wantsAudit = false;
+    }
+
   private:
     void afterHandleMessage(const std::shared_ptr<Connection>& self,
                             size_t bytesRead)
@@ -389,6 +404,8 @@ class ConnectionImpl : public Connection
     std::shared_ptr<persistent_data::UserSession> session;
 
     std::shared_ptr<Connection> selfOwned;
+
+    bool wantsAudit = true;
 };
 } // namespace websocket
 } // namespace crow
