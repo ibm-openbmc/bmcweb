@@ -426,7 +426,7 @@ inline void requestAccountServiceMFARoutes(App& app)
         // TODO this privilege should be using the generated endpoints, but
         // because of the special handling of ConfigureSelf, it's not able to
         // yet
-        .privileges({{"ConfigureUsers"}, {"ConfigureSelf"}})
+        .privileges({{"ConfigureUsers"}})
         .methods(boost::beast::http::verb::post)(
             std::bind_front(handleManagerAccountClearSecretKey, std::ref(app)));
 }
