@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: Copyright OpenBMC Authors
 #pragma once
 
+#include "bmcweb_config.h"
+
 #include "dbus_singleton.hpp"
 #include "logging.hpp"
 #include "str_utility.hpp"
@@ -43,6 +45,7 @@ static std::shared_ptr<sdbusplus::bus::match::match> matchEventLogCreated;
 static std::shared_ptr<sdbusplus::bus::match::match> matchPostCodeChange;
 static std::shared_ptr<sdbusplus::bus::match::match> matchPlatformSAIChange;
 static std::shared_ptr<sdbusplus::bus::match::match> matchPartitionSAIChange;
+static std::shared_ptr<sdbusplus::bus::match::match> matchBMCRedundancyChange;
 
 static uint64_t postCodeCounter = 0;
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
@@ -62,6 +65,7 @@ void registerSAIStateChangeSignal();
 void registerDumpUpdateSignal();
 void registerStateChangeSignal();
 void registerVMIConfigChangeSignal();
+void registerBMCRedundancyChangeSignal();
 
 inline void sendEventOnEthIntf(const std::string& origin)
 {
@@ -400,11 +404,94 @@ inline void registerEventLogCreatedSignal()
         eventLogCreatedSignal);
 }
 
+// Emits ResourceChanged (or a more specific status event) for the Manager
+// resource when any property on xyz.openbmc_project.State.BMC.Redundancy
+// changes.
+inline void bmcRedundancyPropertyChange(sdbusplus::message::message& msg)
+{
+    BMCWEB_LOG_DEBUG("BMC redundancy state change match fired");
+
+    if (msg.is_method_error())
+    {
+        BMCWEB_LOG_ERROR("BMC Redundancy property changed Signal error");
+        return;
+    }
+
+    boost::container::flat_map<std::string,
+                               std::variant<std::string, bool, size_t>>
+        values;
+    std::string objName;
+    msg.read(objName, values);
+
+    size_t numPropertiesToReport = values.size();
+
+    // FailoversAllowed false → true: health improves to OK
+    auto failoverIt = values.find("FailoversAllowed");
+    if (failoverIt != values.end())
+    {
+        const bool* allowed = std::get_if<bool>(&failoverIt->second);
+        if (allowed != nullptr)
+        {
+            std::string origin = std::format("/redfish/v1/Managers/{}",
+                                             BMCWEB_REDFISH_MANAGER_URI_NAME);
+            if (*allowed)
+            {
+                redfish::EventServiceManager::getInstance().sendEvent(
+                    redfish::messages::resourceStatusChangedOK(
+                        BMCWEB_REDFISH_MANAGER_URI_NAME, "OK"),
+                    origin, "Manager");
+            }
+            else
+            {
+                redfish::EventServiceManager::getInstance().sendEvent(
+                    redfish::messages::resourceStatusChangedWarning(
+                        BMCWEB_REDFISH_MANAGER_URI_NAME, "Warning"),
+                    origin, "Manager");
+            }
+            numPropertiesToReport--;
+        }
+    }
+
+    // Note: if FailoversAllowed and Role are changed at the same time, both
+    // resourceStatusCanged() and resourceChanged() are generated.
+
+    if (numPropertiesToReport > 0)
+    {
+        // Role change (Passive ↔ Active) alters the ActiveRedundancySet
+        // property, and any other property change (RedundancyEnabled, counts,
+        // etc.) is also a plain property update: emit ResourceChanged so
+        // subscribers can re-query the Manager.
+        std::string origin = std::format("/redfish/v1/Managers/{}",
+                                         BMCWEB_REDFISH_MANAGER_URI_NAME);
+        redfish::EventServiceManager::getInstance().sendEvent(
+            redfish::messages::resourceChanged(), origin, "Manager");
+    }
+}
+
+inline void registerBMCRedundancyChangeSignal()
+{
+    if constexpr (!BMCWEB_EXPERIMENTAL_REDFISH_REDUNDANT_MANAGER)
+    {
+        return;
+    }
+
+    BMCWEB_LOG_DEBUG("BMC redundancy state change signal - Register");
+
+    matchBMCRedundancyChange = std::make_unique<sdbusplus::bus::match::match>(
+        *crow::connections::systemBus,
+        "type='signal',member='PropertiesChanged',"
+        "interface='org.freedesktop.DBus.Properties',"
+        "path='/xyz/openbmc_project/state/bmc0',"
+        "arg0='xyz.openbmc_project.State.BMC.Redundancy'",
+        bmcRedundancyPropertyChange);
+}
+
 inline void registerStateChangeSignal()
 {
     registerHostStateChangeSignal();
     registerBMCStateChangeSignal();
     registerBootProgressChangeSignal();
+    registerBMCRedundancyChangeSignal();
 }
 
 inline void registerVMIConfigChangeSignal()
