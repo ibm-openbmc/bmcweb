@@ -144,9 +144,8 @@ inline void getCpuDataByInterface(
 {
     BMCWEB_LOG_DEBUG("Get CPU resources by interface.");
 
-    // Set the default value of state
-    bool present = true;
-    bool available = true;
+    // Set the default value of state and health
+    resource_utils::ResourceStateInputs stateInputs;
     bool functional = true;
 
     for (const auto& interface : cpuInterfacesProperties)
@@ -162,7 +161,7 @@ inline void getCpuDataByInterface(
                     messages::internalError(asyncResp->res);
                     return;
                 }
-                present = *cpuPresent;
+                stateInputs.present = *cpuPresent;
             }
             else if (property.first == "Available")
             {
@@ -172,7 +171,17 @@ inline void getCpuDataByInterface(
                     messages::internalError(asyncResp->res);
                     return;
                 }
-                available = *cpuAvailable;
+                stateInputs.available = *cpuAvailable;
+            }
+            else if (property.first == "Enabled")
+            {
+                const bool* cpuEnabled = std::get_if<bool>(&property.second);
+                if (cpuEnabled == nullptr)
+                {
+                    messages::internalError(asyncResp->res);
+                    return;
+                }
+                stateInputs.enabled = *cpuEnabled;
             }
             else if (property.first == "Functional")
             {
@@ -283,7 +292,7 @@ inline void getCpuDataByInterface(
             }
         }
     }
-    resource_utils::determineResourceState(asyncResp, present, available,
+    resource_utils::determineResourceState(asyncResp, stateInputs,
                                            ""_json_pointer);
     resource_utils::determineResourceHealth(asyncResp, ""_json_pointer,
                                             functional);
