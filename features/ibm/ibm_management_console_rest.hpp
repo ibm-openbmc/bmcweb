@@ -291,8 +291,7 @@ inline bool saveConfigFile(const std::string& data, const std::string& fileID,
 }
 
 inline void handleFileUpload(
-    const crow::Request& req,
-    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    crow::Request& req, const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& fileID = "")
 {
     // Check the content-type of the request
@@ -323,20 +322,10 @@ inline void handleFileUpload(
     if (boost::istarts_with(contentType, "multipart/form-data"))
     {
         BMCWEB_LOG_DEBUG("This is a multipart upload");
-        MultipartParser parser;
-        ParserError ec = parser.parse(req);
-        if (ec != ParserError::PARSER_SUCCESS)
-        {
-            // handle error
-            BMCWEB_LOG_ERROR("MIME parse failed, ec : {}",
-                             static_cast<int>(ec));
-            asyncResp->res.result(boost::beast::http::status::bad_request);
-            asyncResp->res.jsonValue["Description"] = badRequestMsg;
-            return;
-        }
+        // The request body type has already parsed the multipart payload
         const std::string* uploadData = nullptr;
         std::string fileName;
-        for (const FormPart& formpart : parser.mime_fields)
+        for (const FormPart& formpart : req.multipart())
         {
             boost::beast::http::fields::const_iterator it =
                 formpart.fields.find("Content-Disposition");
@@ -565,13 +554,14 @@ inline void handleBroadcastService(
     }
 
     std::string origin = "/ibm/v1/HMC/BroadcastService";
-    nlohmann::json msgJson = {{"Message", broadcastMsg}};
+    nlohmann::json::object_t msgJson;
+    msgJson["Message"] = broadcastMsg;
 
     redfish::EventServiceManager::getInstance().sendEvent(
         msgJson, origin, "BroadcastService");
 }
 
-inline void handleFileUrl(const crow::Request& req,
+inline void handleFileUrl(crow::Request& req,
                           const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
                           const std::string& fileID)
 {
@@ -593,7 +583,7 @@ inline void handleFileUrl(const crow::Request& req,
 }
 
 inline void handleFileUrlPost(
-    crow::App& app, const crow::Request& req,
+    crow::App& app, crow::Request& req,
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
 {
     if (!redfish::setUpRedfishRoute(app, req, asyncResp))
@@ -606,7 +596,7 @@ inline void handleFileUrlPost(
 inline void handleAcquireLockAPI(
     const crow::Request& req,
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
-    std::vector<nlohmann::json> body)
+    std::vector<nlohmann::json::object_t> body)
 {
     LockRequests lockRequestStructure;
     for (auto& element : body)
@@ -615,11 +605,11 @@ inline void handleAcquireLockAPI(
         uint64_t resourceId = 0;
 
         SegmentFlags segInfo;
-        std::vector<nlohmann::json> segmentFlags;
+        std::vector<nlohmann::json::object_t> segmentFlags;
 
-        if (!redfish::json_util::readJson(element, asyncResp->res, "LockType",
-                                          lockType, "ResourceID", resourceId,
-                                          "SegmentFlags", segmentFlags))
+        if (!redfish::json_util::readJsonObject(
+                element, asyncResp->res, "LockType", lockType, "ResourceID",
+                resourceId, "SegmentFlags", segmentFlags))
         {
             BMCWEB_LOG_DEBUG("Not a Valid JSON");
             asyncResp->res.result(boost::beast::http::status::bad_request);
@@ -635,9 +625,9 @@ inline void handleAcquireLockAPI(
             std::string lockFlags;
             uint32_t segmentLength = 0;
 
-            if (!redfish::json_util::readJson(e, asyncResp->res, "LockFlag",
-                                              lockFlags, "SegmentLength",
-                                              segmentLength))
+            if (!redfish::json_util::readJsonObject(
+                    e, asyncResp->res, "LockFlag", lockFlags, "SegmentLength",
+                    segmentLength))
             {
                 asyncResp->res.result(boost::beast::http::status::bad_request);
                 return;
@@ -886,6 +876,7 @@ inline void deleteVMIDbusEntry(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& entryId)
 {
+    // ast-grep-ignore: long-lambda
     auto respHandler = [asyncResp,
                         entryId](const boost::system::error_code ec) {
         if (ec)
@@ -908,6 +899,7 @@ inline void getCSREntryCertificate(
     const std::string& entryId)
 {
     crow::connections::systemBus->async_method_call(
+        // ast-grep-ignore: long-lambda
         [asyncResp](const boost::system::error_code ec,
                     const std::variant<std::string>& certificate) {
             if (ec)
@@ -955,6 +947,7 @@ inline void getCSREntryAck(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
                            const std::string& entryId)
 {
     crow::connections::systemBus->async_method_call(
+        // ast-grep-ignore: long-lambda
         [asyncResp, entryId](const boost::system::error_code ec,
                              const std::variant<std::string>& hostAck) {
             if (ec)
@@ -1024,6 +1017,7 @@ static void handleCsrRequest(
 
     timeout->expires_after(std::chrono::seconds(30));
     crow::connections::systemBus->async_method_call(
+        // ast-grep-ignore: long-lambda
         [asyncResp, timeout](const boost::system::error_code ec,
                              sdbusplus::message::message& m) {
             sdbusplus::message::object_path objPath;
@@ -1051,6 +1045,7 @@ static void handleCsrRequest(
             BMCWEB_LOG_INFO("Created CSR Entry object with entryId: {}",
                             entryId);
             auto timeoutHandler =
+                // ast-grep-ignore: long-lambda
                 [asyncResp, timeout,
                  entryId](const boost::system::error_code errorCode) {
                     if (errorCode)
@@ -1068,6 +1063,7 @@ static void handleCsrRequest(
 
             timeout->async_wait(timeoutHandler);
 
+            // ast-grep-ignore: long-lambda
             auto callback = [asyncResp, timeout,
                              entryId](sdbusplus::message::message& msg) {
                 boost::container::flat_map<std::string,
@@ -1127,6 +1123,7 @@ inline void handlePassThrough(
         return;
     }
 
+    // ast-grep-ignore: long-lambda
     auto respHandler = [asyncResp](const boost::system::error_code ec,
                                    const std::vector<int32_t>& resp) {
         if (ec)
@@ -1207,7 +1204,7 @@ inline void requestRoutes(App& app)
         .methods(boost::beast::http::verb::put, boost::beast::http::verb::get,
                  boost::beast::http::verb::delete_)(
             // ast-grep-ignore: long-lambda
-            [](const crow::Request& req,
+            [](crow::Request& req,
                const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
                const std::string& fileName) {
                 BMCWEB_LOG_DEBUG("ConfigFile : {}", fileName);
@@ -1224,6 +1221,7 @@ inline void requestRoutes(App& app)
     BMCWEB_ROUTE(app, "/ibm/v1/Host/Certificate/")
         .privileges({{"ConfigureComponents", "ConfigureManager"}})
         .methods(boost::beast::http::verb::get)(
+            // ast-grep-ignore: long-lambda
             [](const crow::Request&,
                const std::shared_ptr<bmcweb::AsyncResp>& asyncResp) {
                 asyncResp->res.jsonValue["@odata.id"] =
@@ -1239,6 +1237,7 @@ inline void requestRoutes(App& app)
     BMCWEB_ROUTE(app, "/ibm/v1/Host/Certificate/root/")
         .privileges({{"ConfigureComponents", "ConfigureManager"}})
         .methods(boost::beast::http::verb::get)(
+            // ast-grep-ignore: long-lambda
             [](const crow::Request&,
                const std::shared_ptr<bmcweb::AsyncResp>& asyncResp) {
                 if (!std::filesystem::exists(rootCertPath))
@@ -1272,6 +1271,7 @@ inline void requestRoutes(App& app)
     BMCWEB_ROUTE(app, "/ibm/v1/Host/Actions/SignCSR/")
         .privileges({{"ConfigureComponents", "ConfigureManager"}})
         .methods(boost::beast::http::verb::post)(
+            // ast-grep-ignore: long-lambda
             [](const crow::Request& req,
                const std::shared_ptr<bmcweb::AsyncResp>& asyncResp) {
                 std::string csrString;
@@ -1301,9 +1301,10 @@ inline void requestRoutes(App& app)
                  "/ibm/v1/HMC/LockService/Actions/LockService.AcquireLock/")
         .privileges({{"ConfigureComponents", "ConfigureManager"}})
         .methods(boost::beast::http::verb::post)(
+            // ast-grep-ignore: long-lambda
             [](const crow::Request& req,
                const std::shared_ptr<bmcweb::AsyncResp>& asyncResp) {
-                std::vector<nlohmann::json> body;
+                std::vector<nlohmann::json::object_t> body;
                 if (!redfish::json_util::readJsonAction(req, asyncResp->res,
                                                         "Request", body))
                 {
@@ -1318,6 +1319,7 @@ inline void requestRoutes(App& app)
                  "/ibm/v1/HMC/LockService/Actions/LockService.ReleaseLock/")
         .privileges({{"ConfigureComponents", "ConfigureManager"}})
         .methods(boost::beast::http::verb::post)(
+            // ast-grep-ignore: long-lambda
             [](const crow::Request& req,
                const std::shared_ptr<bmcweb::AsyncResp>& asyncResp) {
                 std::string type;
@@ -1351,6 +1353,7 @@ inline void requestRoutes(App& app)
                  "/ibm/v1/HMC/LockService/Actions/LockService.GetLockList/")
         .privileges({{"ConfigureComponents", "ConfigureManager"}})
         .methods(boost::beast::http::verb::post)(
+            // ast-grep-ignore: long-lambda
             [](const crow::Request& req,
                const std::shared_ptr<bmcweb::AsyncResp>& asyncResp) {
                 ListOfSessionIds listSessionIds;
@@ -1373,7 +1376,7 @@ inline void requestRoutes(App& app)
                 handleBroadcastService(req, asyncResp);
             });
 
-    BMCWEB_ROUTE(app, "/ibm/v1/OCC/Control/<str>/Actions/PassThrough.Send")
+    BMCWEB_ROUTE(app, "/ibm/v1/OCC/Control/<str>/Actions/PassThrough.Send/")
         .privileges({{"OemIBMPerformService"}})
         .methods(boost::beast::http::verb::post)(
             [](const crow::Request& req,
