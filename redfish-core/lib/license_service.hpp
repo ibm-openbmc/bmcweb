@@ -39,22 +39,22 @@ namespace redfish
 {
 namespace messages
 {
-inline nlohmann::json getLicenseLog(redfish::registries::license::Index name,
+inline nlohmann::json getLicenseLog(redfish::registries::License::Index name,
                                     std::span<const std::string_view> args)
 {
     size_t index = static_cast<size_t>(name);
-    if (index >= redfish::registries::base::registry.size())
+    if (index >= redfish::registries::License::registry.size())
     {
         return {};
     }
-    return getLogFromRegistry(redfish::registries::license::header,
-                              redfish::registries::license::registry, index,
+    return getLogFromRegistry(redfish::registries::License::header,
+                              redfish::registries::License::registry, index,
                               args);
 }
 
 inline nlohmann::json licenseInstalled(std::string_view arg1)
 {
-    return getLicenseLog(redfish::registries::license::Index::licenseInstalled,
+    return getLicenseLog(redfish::registries::License::Index::licenseInstalled,
                          std::to_array({arg1}));
 }
 
@@ -62,13 +62,12 @@ static void licenseInstalled(crow::Response& res,
                              const std::string& licenseString)
 {
     res.result(boost::beast::http::status::ok);
-    addMessageToJson(res.jsonValue, licenseInstalled(licenseString),
-                     "LicenseString");
+    addMessageToJsonRoot(res.jsonValue, licenseInstalled(licenseString));
 }
 
 inline nlohmann::json invalidLicense()
 {
-    return getLicenseLog(redfish::registries::license::Index::invalidLicense,
+    return getLicenseLog(redfish::registries::License::Index::invalidLicense,
                          {});
 }
 
@@ -80,7 +79,7 @@ static void invalidLicense(crow::Response& res)
 
 inline nlohmann::json installFailed(std::string_view arg1)
 {
-    return getLicenseLog(redfish::registries::license::Index::installFailed,
+    return getLicenseLog(redfish::registries::License::Index::installFailed,
                          std::to_array({arg1}));
 }
 
@@ -93,7 +92,7 @@ static void installFailed(crow::Response& res, const std::string& reason)
 inline nlohmann::json notApplicableToTarget()
 {
     return getLicenseLog(
-        redfish::registries::license::Index::notApplicableToTarget, {});
+        redfish::registries::License::Index::notApplicableToTarget, {});
 }
 
 static void notApplicableToTarget(crow::Response& res)
@@ -104,11 +103,9 @@ static void notApplicableToTarget(crow::Response& res)
 
 } // namespace messages
 
-static std::unique_ptr<sdbusplus::bus::match::match>&
-    getLicenseActivationStatusMatch()
+static std::unique_ptr<sdbusplus::match>& getLicenseActivationStatusMatch()
 {
-    static std::unique_ptr<sdbusplus::bus::match::match>
-        licenseActivationStatusMatch;
+    static std::unique_ptr<sdbusplus::match> licenseActivationStatusMatch;
     return licenseActivationStatusMatch;
 }
 
@@ -118,6 +115,7 @@ inline void getLicenseEntryCollection(
     sdbusplus::message::object_path path("/xyz/openbmc_project/license");
     dbus::utility::getManagedObjects(
         "xyz.openbmc_project.PLDM", path,
+        // ast-grep-ignore: long-lambda
         [asyncResp](const boost::system::error_code& ec,
                     const dbus::utility::ManagedObjectType& resp) {
             if (ec)
@@ -156,6 +154,7 @@ inline void requestRoutesLicenseService(App& app)
     BMCWEB_ROUTE(app, "/redfish/v1/LicenseService/")
         .privileges({{"Login"}})
         .methods(boost::beast::http::verb::get)(
+            // ast-grep-ignore: long-lambda
             [](const crow::Request&,
                const std::shared_ptr<bmcweb::AsyncResp>& asyncResp) {
                 asyncResp->res.jsonValue["@odata.id"] =
@@ -182,6 +181,7 @@ static void resetLicenseActivationStatus(
 {
     std::string value{"com.ibm.License.LicenseManager.Status.Pending"};
     crow::connections::systemBus->async_method_call(
+        // ast-grep-ignore: long-lambda
         [asyncResp](const boost::system::error_code& ec) {
             if (ec)
             {
@@ -204,6 +204,7 @@ static void resetLicenseString(
 {
     std::string value;
     crow::connections::systemBus->async_method_call(
+        // ast-grep-ignore: long-lambda
         [asyncResp](const boost::system::error_code& ec) {
             if (ec)
             {
@@ -296,6 +297,7 @@ static void handleLicensePost(
             crow::connections::systemBus->get_io_context());
     timeout->expires_after(std::chrono::seconds(20));
     crow::connections::systemBus->async_method_call(
+        // ast-grep-ignore: long-lambda
         [timeout, asyncResp,
          licenseString](const boost::system::error_code& ec) {
             if (ec)
@@ -306,6 +308,7 @@ static void handleLicensePost(
             }
 
             auto timeoutHandler =
+                // ast-grep-ignore: long-lambda
                 [asyncResp, timeout](const boost::system::error_code& errCode) {
                     resetLicenseString(asyncResp);
                     if (errCode)
@@ -330,8 +333,9 @@ static void handleLicensePost(
 
             timeout->async_wait(timeoutHandler);
 
+            // ast-grep-ignore: long-lambda
             auto callback = [asyncResp, timeout,
-                             licenseString](sdbusplus::message::message& m) {
+                             licenseString](sdbusplus::message_t& m) {
                 BMCWEB_LOG_DEBUG("Response Matched ");
                 boost::container::flat_map<std::string,
                                            std::variant<std::string>>
@@ -366,7 +370,7 @@ static void handleLicensePost(
             };
 
             getLicenseActivationStatusMatch() =
-                std::make_unique<sdbusplus::bus::match::match>(
+                std::make_unique<sdbusplus::match>(
                     *crow::connections::systemBus,
                     "interface='org.freedesktop.DBus.Properties',type='"
                     "signal',"
@@ -458,6 +462,7 @@ inline void getLicenseEntryById(
     sdbusplus::message::object_path path("/xyz/openbmc_project/license");
     dbus::utility::getManagedObjects(
         "xyz.openbmc_project.PLDM", path,
+        // ast-grep-ignore: long-lambda
         [asyncResp,
          licenseEntryID](const boost::system::error_code& ec,
                          const dbus::utility::ManagedObjectType& resp) {
