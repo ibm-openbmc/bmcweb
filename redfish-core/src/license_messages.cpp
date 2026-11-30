@@ -67,7 +67,7 @@ nlohmann::json::object_t licenseInstalled(std::string_view arg1)
 void licenseInstalled(crow::Response& res, std::string_view arg1)
 {
     res.result(boost::beast::http::status::ok);
-    addMessageToErrorJson(res.jsonValue, licenseInstalled(arg1));
+    addMessageToJsonRoot(res.jsonValue, licenseInstalled(arg1));
 }
 
 /**

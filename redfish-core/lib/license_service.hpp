@@ -1,25 +1,28 @@
 #pragma once
 
+#include "app.hpp"
 #include "async_resp.hpp"
 #include "dbus_singleton.hpp"
 #include "dbus_utility.hpp"
+#include "error_messages.hpp"
 #include "http_request.hpp"
 #include "http_response.hpp"
 #include "license_messages.hpp"
 #include "logging.hpp"
+#include "registries/privilege_registry.hpp"
+#include "utils/dbus_utils.hpp"
+#include "utils/json_utils.hpp"
 #include "utils/time_utils.hpp"
 
-#include <app.hpp>
 #include <boost/asio/error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/beast/http/verb.hpp>
 #include <boost/container/flat_map.hpp>
 #include <boost/url/format.hpp>
-#include <error_messages.hpp>
 #include <sdbusplus/bus/match.hpp>
 #include <sdbusplus/message.hpp>
 #include <sdbusplus/message/native_types.hpp>
-#include <utils/json_utils.hpp>
+#include <sdbusplus/unpack_properties.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -31,11 +34,9 @@
 namespace redfish
 {
 
-static std::unique_ptr<sdbusplus::bus::match::match>&
-    getLicenseActivationStatusMatch()
+static std::unique_ptr<sdbusplus::match>& getLicenseActivationStatusMatch()
 {
-    static std::unique_ptr<sdbusplus::bus::match::match>
-        licenseActivationStatusMatch;
+    static std::unique_ptr<sdbusplus::match> licenseActivationStatusMatch;
     return licenseActivationStatusMatch;
 }
 
@@ -45,6 +46,7 @@ inline void getLicenseEntryCollection(
     sdbusplus::message::object_path path("/xyz/openbmc_project/license");
     dbus::utility::getManagedObjects(
         "xyz.openbmc_project.PLDM", path,
+        // ast-grep-ignore: long-lambda
         [asyncResp](const boost::system::error_code& ec,
                     const dbus::utility::ManagedObjectType& resp) {
             if (ec)
@@ -68,21 +70,20 @@ inline void getLicenseEntryCollection(
                 }
                 entriesArray.push_back({});
                 nlohmann::json& thisEntry = entriesArray.back();
-                thisEntry["@odata.id"] = std::format(
+                thisEntry["@odata.id"] = boost::urls::format(
                     "/redfish/v1/LicenseService/Licenses/{}", entryID);
-                thisEntry["Id"] = entryID;
-                thisEntry["Name"] = entryID + " License Entry";
-                asyncResp->res.jsonValue["Members@odata.count"] =
-                    entriesArray.size();
             }
+            asyncResp->res.jsonValue["Members@odata.count"] =
+                entriesArray.size();
         });
 }
 
 inline void requestRoutesLicenseService(App& app)
 {
     BMCWEB_ROUTE(app, "/redfish/v1/LicenseService/")
-        .privileges({{"Login"}})
+        .privileges(redfish::privileges::getLicenseService)
         .methods(boost::beast::http::verb::get)(
+            // ast-grep-ignore: long-lambda
             [](const crow::Request&,
                const std::shared_ptr<bmcweb::AsyncResp>& asyncResp) {
                 asyncResp->res.jsonValue["@odata.id"] =
@@ -94,13 +95,6 @@ inline void requestRoutesLicenseService(App& app)
 
                 asyncResp->res.jsonValue["Licenses"]["@odata.id"] =
                     "/redfish/v1/LicenseService/Licenses";
-                asyncResp->res.jsonValue["Actions"] = {
-                    {"#LicenseService.Install",
-                     {{
-                         "target",
-                         "/redfish/v1/LicenseService/Actions/"
-                         "LicenseService.Install",
-                     }}}};
             });
 }
 
@@ -109,6 +103,7 @@ static void resetLicenseActivationStatus(
 {
     std::string value{"com.ibm.License.LicenseManager.Status.Pending"};
     crow::connections::systemBus->async_method_call(
+        // ast-grep-ignore: long-lambda
         [asyncResp](const boost::system::error_code& ec) {
             if (ec)
             {
@@ -131,6 +126,7 @@ static void resetLicenseString(
 {
     std::string value;
     crow::connections::systemBus->async_method_call(
+        // ast-grep-ignore: long-lambda
         [asyncResp](const boost::system::error_code& ec) {
             if (ec)
             {
@@ -225,6 +221,7 @@ static void handleLicensePost(
             crow::connections::systemBus->get_io_context());
     timeout->expires_after(std::chrono::seconds(20));
     crow::connections::systemBus->async_method_call(
+        // ast-grep-ignore: long-lambda
         [timeout, asyncResp,
          licenseString](const boost::system::error_code& ec) {
             if (ec)
@@ -235,8 +232,8 @@ static void handleLicensePost(
             }
 
             auto timeoutHandler =
+                // ast-grep-ignore: long-lambda
                 [asyncResp, timeout](const boost::system::error_code& errCode) {
-                    resetLicenseString(asyncResp);
                     if (errCode)
                     {
                         if (errCode != boost::asio::error::operation_aborted)
@@ -248,6 +245,7 @@ static void handleLicensePost(
                     }
                     else
                     {
+                        resetLicenseString(asyncResp);
                         BMCWEB_LOG_WARNING(
                             "Timed out waiting for HostInterface to "
                             "serve license upload request");
@@ -259,8 +257,9 @@ static void handleLicensePost(
 
             timeout->async_wait(timeoutHandler);
 
+            // ast-grep-ignore: long-lambda
             auto callback = [asyncResp, timeout,
-                             licenseString](sdbusplus::message::message& m) {
+                             licenseString](sdbusplus::message_t& m) {
                 BMCWEB_LOG_DEBUG("Response Matched ");
                 boost::container::flat_map<std::string,
                                            std::variant<std::string>>
@@ -295,7 +294,7 @@ static void handleLicensePost(
             };
 
             getLicenseActivationStatusMatch() =
-                std::make_unique<sdbusplus::bus::match::match>(
+                std::make_unique<sdbusplus::match>(
                     *crow::connections::systemBus,
                     "interface='org.freedesktop.DBus.Properties',type='"
                     "signal',"
@@ -310,7 +309,7 @@ static void handleLicensePost(
 inline void requestRoutesLicenseEntryCollection(App& app)
 {
     BMCWEB_ROUTE(app, "/redfish/v1/LicenseService/Licenses/")
-        .privileges({{"Login"}})
+        .privileges(redfish::privileges::getLicenseCollection)
         .methods(boost::beast::http::verb::get)(
             [](const crow::Request&,
                const std::shared_ptr<bmcweb::AsyncResp>& asyncResp) {
@@ -324,7 +323,7 @@ inline void requestRoutesLicenseEntryCollection(App& app)
             });
 
     BMCWEB_ROUTE(app, "/redfish/v1/LicenseService/Licenses/")
-        .privileges({{"ConfigureManager"}})
+        .privileges(redfish::privileges::postLicenseCollection)
         .methods(boost::beast::http::verb::post)(handleLicensePost);
 }
 
@@ -387,6 +386,7 @@ inline void getLicenseEntryById(
     sdbusplus::message::object_path path("/xyz/openbmc_project/license");
     dbus::utility::getManagedObjects(
         "xyz.openbmc_project.PLDM", path,
+        // ast-grep-ignore: long-lambda
         [asyncResp,
          licenseEntryID](const boost::system::error_code& ec,
                          const dbus::utility::ManagedObjectType& resp) {
@@ -405,12 +405,12 @@ inline void getLicenseEntryById(
             {
                 if (objectPath.first.str == licenseEntryPath)
                 {
+                    std::string name;
+                    std::string type;
+                    std::string authType;
+                    std::string serial;
+                    uint32_t authDeviceNum = 0;
                     uint64_t expirationTime = 0;
-                    const uint32_t* deviceNumPtr = nullptr;
-                    const std::string* serialNumPtr = nullptr;
-                    const std::string* licenseNamePtr = nullptr;
-                    const std::string* licenseTypePtr = nullptr;
-                    const std::string* authorizationTypePtr = nullptr;
                     bool available = false;
                     bool state = false;
 
@@ -419,73 +419,18 @@ inline void getLicenseEntryById(
                         if (interfaceMap.first ==
                             "com.ibm.License.Entry.LicenseEntry")
                         {
-                            for (const auto& propertyMap : interfaceMap.second)
+                            const bool success =
+                                sdbusplus::unpackPropertiesNoThrow(
+                                    dbus_utils::UnpackErrorPrinter(),
+                                    interfaceMap.second, "Name", name, "Type",
+                                    type, "AuthorizationType", authType,
+                                    "AuthDeviceNumber", authDeviceNum,
+                                    "ExpirationTime", expirationTime,
+                                    "SerialNumber", serial);
+                            if (!success)
                             {
-                                if (propertyMap.first == "Name")
-                                {
-                                    licenseNamePtr = std::get_if<std::string>(
-                                        &propertyMap.second);
-                                    if (licenseNamePtr == nullptr)
-                                    {
-                                        messages::internalError(asyncResp->res);
-                                        break;
-                                    }
-                                }
-                                else if (propertyMap.first == "Type")
-                                {
-                                    licenseTypePtr = std::get_if<std::string>(
-                                        &propertyMap.second);
-                                    if (licenseTypePtr == nullptr)
-                                    {
-                                        messages::internalError(asyncResp->res);
-                                        break;
-                                    }
-                                }
-                                else if (propertyMap.first ==
-                                         "AuthorizationType")
-                                {
-                                    authorizationTypePtr =
-                                        std::get_if<std::string>(
-                                            &propertyMap.second);
-                                    if (authorizationTypePtr == nullptr)
-                                    {
-                                        messages::internalError(asyncResp->res);
-                                        break;
-                                    }
-                                }
-                                else if (propertyMap.first ==
-                                         "AuthDeviceNumber")
-                                {
-                                    deviceNumPtr = std::get_if<uint32_t>(
-                                        &propertyMap.second);
-                                    if (deviceNumPtr == nullptr)
-                                    {
-                                        messages::internalError(asyncResp->res);
-                                        break;
-                                    }
-                                }
-                                else if (propertyMap.first == "ExpirationTime")
-                                {
-                                    const uint64_t* timePtr =
-                                        std::get_if<uint64_t>(
-                                            &propertyMap.second);
-                                    if (timePtr == nullptr)
-                                    {
-                                        messages::internalError(asyncResp->res);
-                                        break;
-                                    }
-                                    expirationTime = *timePtr;
-                                }
-                                else if (propertyMap.first == "SerialNumber")
-                                {
-                                    serialNumPtr = std::get_if<std::string>(
-                                        &propertyMap.second);
-                                    if (serialNumPtr == nullptr)
-                                    {
-                                        messages::internalError(asyncResp->res);
-                                        break;
-                                    }
-                                }
+                                messages::internalError(asyncResp->res);
+                                return;
                             }
                         }
                         else if (
@@ -533,16 +478,24 @@ inline void getLicenseEntryById(
                         "/redfish/v1/LicenseService/Licenses/{}",
                         licenseEntryID);
                     asyncResp->res.jsonValue["Id"] = licenseEntryID;
-                    asyncResp->res.jsonValue["SerialNumber"] = *serialNumPtr;
-                    asyncResp->res.jsonValue["Name"] = *licenseNamePtr;
-                    asyncResp->res.jsonValue["ExpirationDate"] =
-                        redfish::time_utils::getDateTimeUint(expirationTime);
-                    translateLicenseTypeDbusToRedfish(asyncResp,
-                                                      *licenseTypePtr);
-                    translateAuthorizationTypeDbusToRedfish(
-                        asyncResp, *authorizationTypePtr);
+                    asyncResp->res.jsonValue["SerialNumber"] = serial;
+                    asyncResp->res.jsonValue["Name"] = name;
+                    // An expiration time of 0 is a permanent license
+                    if (expirationTime == 0)
+                    {
+                        asyncResp->res.jsonValue["ExpirationDate"] = nullptr;
+                    }
+                    else
+                    {
+                        asyncResp->res.jsonValue["ExpirationDate"] =
+                            redfish::time_utils::getDateTimeUint(
+                                expirationTime);
+                    }
+                    translateLicenseTypeDbusToRedfish(asyncResp, type);
+                    translateAuthorizationTypeDbusToRedfish(asyncResp,
+                                                            authType);
                     asyncResp->res.jsonValue["MaxAuthorizedDevices"] =
-                        *deviceNumPtr;
+                        authDeviceNum;
 
                     if (available)
                     {
@@ -577,7 +530,7 @@ inline void getLicenseEntryById(
 inline void requestRoutesLicenseEntry(App& app)
 {
     BMCWEB_ROUTE(app, "/redfish/v1/LicenseService/Licenses/<str>/")
-        .privileges({{"Login"}})
+        .privileges(redfish::privileges::getLicense)
         .methods(boost::beast::http::verb::get)(
             [](const crow::Request&,
                const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,

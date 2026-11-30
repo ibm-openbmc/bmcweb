@@ -395,6 +395,7 @@ def make_error_function(
                 "AccountRemoved",
                 "Created",
                 "Success",
+                "LicenseInstalled",
             ]
 
             if entry_id in addMessageToRoot:
