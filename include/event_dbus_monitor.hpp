@@ -431,31 +431,10 @@ inline void bmcRedundancyPropertyChange(sdbusplus::message::message& msg)
         }
     }
 
-    // Role change (Passive ↔ Active): emit ResourceStateChanged so
-    // subscribers know the ActiveRedundancySet has changed.
-    auto roleIt = values.find("Role");
-    if (roleIt != values.end())
-    {
-        const std::string* role = std::get_if<std::string>(&roleIt->second);
-        if (role != nullptr)
-        {
-            std::string_view roleLabel = "Passive";
-            if (*role == "xyz.openbmc_project.State.BMC.Redundancy.Role.Active")
-            {
-                roleLabel = "Active";
-            }
-            std::string origin = std::format("/redfish/v1/Managers/{}",
-                                             BMCWEB_REDFISH_MANAGER_URI_NAME);
-            redfish::EventServiceManager::getInstance().sendEvent(
-                redfish::messages::resourceStateChanged(
-                    BMCWEB_REDFISH_MANAGER_URI_NAME, roleLabel),
-                origin, "Manager");
-            return;
-        }
-    }
-
-    // Any other property change (RedundancyEnabled, counts, etc.):
-    // emit a generic ResourceChanged so subscribers can re-query.
+    // Role change (Passive ↔ Active) alters the ActiveRedundancySet property,
+    // and any other property change (RedundancyEnabled, counts, etc.) is also
+    // a plain property update: emit ResourceChanged so subscribers can
+    // re-query the Manager.
     std::string origin =
         std::format("/redfish/v1/Managers/{}", BMCWEB_REDFISH_MANAGER_URI_NAME);
     redfish::EventServiceManager::getInstance().sendEvent(
