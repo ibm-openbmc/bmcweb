@@ -6,6 +6,8 @@
 // NOLINTNEXTLINE(misc-include-cleaner)
 #include "registries/base_message_registry.hpp"
 // NOLINTNEXTLINE(misc-include-cleaner)
+#include "registries/bios_message_registry.hpp"
+// NOLINTNEXTLINE(misc-include-cleaner)
 #include "registries/heartbeat_event_message_registry.hpp"
 // NOLINTNEXTLINE(misc-include-cleaner)
 #include "registries/openbmc_message_registry.hpp"
