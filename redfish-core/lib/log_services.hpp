@@ -163,6 +163,15 @@ inline void handleSystemsLogServiceCollectionGet(
                                 BMCWEB_REDFISH_SYSTEM_URI_NAME);
         logServiceArray.emplace_back(std::move(hostlogger));
     }
+
+    if constexpr (BMCWEB_HW_ISOLATION)
+    {
+        nlohmann::json::object_t hwIsolation;
+        hwIsolation["@odata.id"] = boost::urls::format(
+            "/redfish/v1/Systems/{}/LogServices/HardwareIsolation",
+            BMCWEB_REDFISH_SYSTEM_URI_NAME);
+        logServiceArray.emplace_back(std::move(hwIsolation));
+    }
     asyncResp->res.jsonValue["Members@odata.count"] = logServiceArray.size();
 
     constexpr std::array<std::string_view, 1> interfaces = {

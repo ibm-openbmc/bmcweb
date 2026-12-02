@@ -656,3 +656,10 @@ option(
                     parameters such as only are not controlled by this option.''',
 )
 
+# BMCWEB_HW_ISOLATION
+option(
+    'hw-isolation',
+    type: 'feature',
+    value: 'enabled',
+    description: 'Enable the Hardware Isolation feature',
+)

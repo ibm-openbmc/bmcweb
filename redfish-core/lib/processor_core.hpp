@@ -14,6 +14,7 @@
 #include "query.hpp"
 #include "registries/privilege_registry.hpp"
 #include "utils/collection.hpp"
+#include "utils/hw_isolation.hpp"
 #include "utils/json_utils.hpp"
 #include "utils/name_utils.hpp"
 #include "utils/processor_utils.hpp"
@@ -29,10 +30,12 @@
 #include <sdbusplus/message.hpp>
 #include <sdbusplus/message/native_types.hpp>
 
+#include <algorithm>
 #include <array>
 #include <format>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -108,6 +111,28 @@ inline void handleSubProcessorCoreHead(
                         coreId));
 }
 
+inline void getEnabledStatus(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& service, const std::string& objPath,
+    const std::string& interface)
+{
+    dbus::utility::getProperty<bool>(
+        service, objPath, interface, "Enabled",
+        [asyncResp](const boost::system::error_code& ec, bool enabled) {
+            if (ec)
+            {
+                if (ec.value() != EBADR)
+                {
+                    BMCWEB_LOG_ERROR("DBUS response error, ec: {}", ec.value());
+                    messages::internalError(asyncResp->res);
+                }
+                return;
+            }
+
+            asyncResp->res.jsonValue["Enabled"] = enabled;
+        });
+}
+
 inline void getSubProcessorCoreData(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& systemName, const std::string& processorId,
@@ -129,6 +154,22 @@ inline void getSubProcessorCoreData(
                                      ""_json_pointer);
     resource_utils::getResourceHealth(asyncResp, object, corePath,
                                       ""_json_pointer);
+
+    for (const auto& [service, interfaces] : object)
+    {
+        if (std::ranges::contains(interfaces,
+                                  "xyz.openbmc_project.Object.Enable"))
+        {
+            getEnabledStatus(asyncResp, service, corePath,
+                             "xyz.openbmc_project.Object.Enable");
+        }
+    }
+
+    if constexpr (BMCWEB_HW_ISOLATION)
+    {
+        // Check for the hardware status event
+        hw_isolation_utils::getHwIsolationStatus(asyncResp, corePath);
+    }
 }
 
 inline void doHandleSubProcessorCoreGet(
@@ -322,6 +363,124 @@ inline void handleSubProcessorCollectionGet(
                         systemName, processorId));
 }
 
+/**
+ * @brief API used to process the Processor Core "Enabled" member which is
+ *        patched to do appropriate action.
+ *
+ * @param[in] asyncResp - The redfish response to return.
+ * @param[in] procObjPath - The parent processor object path.
+ * @param[in] coreId - The patched Processor Core resource id.
+ * @param[in] enabled - The patched "Enabled" member value.
+ *
+ * @note - The "Enabled" member of the Processor Core is used to enable
+ *         (aka isolate) or disable (aka deisolate) the resource from the
+ *         system boot so this function will call
+ *         "processHardwareIsolationReq" function which is used to handle the
+ *         resource isolation request.
+ *       - The "Enabled" member of the Processor Core is mapped with
+ *         "xyz.openbmc_project.Object.Enable::Enabled" dbus property.
+ */
+inline void patchCpuCoreMemberEnabled(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& procObjPath, const std::string& coreId,
+    const bool enabled)
+{
+    redfish::hw_isolation_utils::processHardwareIsolationReq(
+        asyncResp, "Core", coreId, enabled,
+        std::vector<std::string_view>(processorCoreInterfaces.begin(),
+                                      processorCoreInterfaces.end()),
+        procObjPath);
+}
+
+inline void doHandleSubProcessorCorePatch(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& processorId, const std::string& coreId, bool enabled,
+    const boost::system::error_code& ec,
+    const dbus::utility::MapperGetSubTreePathsResponse& coreSubTreePaths)
+{
+    if (ec)
+    {
+        if (ec.value() == boost::system::errc::io_error)
+        {
+            BMCWEB_LOG_WARNING("Processor {} not found.", processorId);
+            messages::resourceNotFound(asyncResp->res, "Processor",
+                                       processorId);
+            return;
+        }
+        BMCWEB_LOG_ERROR("DBUS response error {}", ec.value());
+        messages::internalError(asyncResp->res);
+        return;
+    }
+
+    const auto& coreIt =
+        std::ranges::find_if(coreSubTreePaths, [&coreId](const auto& corePath) {
+            return sdbusplus::object_path(corePath).filename() == coreId;
+        });
+    if (coreIt == coreSubTreePaths.end())
+    {
+        BMCWEB_LOG_WARNING("Core {} not found.", coreId);
+        messages::resourceNotFound(asyncResp->res, "Processor", coreId);
+        return;
+    }
+
+    // The parent processor object path of the core
+    patchCpuCoreMemberEnabled(
+        asyncResp, sdbusplus::object_path(*coreIt).parent_path().str, coreId,
+        enabled);
+}
+
+/**
+ * @brief API used to process the Processor Core members which are tried to
+ *        patch.
+ *
+ * @note This function will call the appropriate function to handle the
+ *       patched members of the Processor Core.
+ */
+inline void patchCpuCoreMembers(
+    App& app, const crow::Request& req,
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& systemName, const std::string& processorId,
+    const std::string& coreId)
+{
+    if (!redfish::setUpRedfishRoute(app, req, asyncResp))
+    {
+        return;
+    }
+
+    if constexpr (BMCWEB_EXPERIMENTAL_REDFISH_MULTI_COMPUTER_SYSTEM)
+    {
+        // Option currently returns no systems.  TBD
+        messages::resourceNotFound(asyncResp->res, "ComputerSystem",
+                                   systemName);
+        return;
+    }
+
+    if (systemName != BMCWEB_REDFISH_SYSTEM_URI_NAME)
+    {
+        messages::resourceNotFound(asyncResp->res, "ComputerSystem",
+                                   systemName);
+        return;
+    }
+
+    std::optional<bool> enabled;
+
+    if (!json_util::readJsonPatch(req, asyncResp->res, "Enabled", enabled))
+    {
+        return;
+    }
+
+    if (!enabled.has_value())
+    {
+        return;
+    }
+
+    dbus::utility::getAssociatedSubTreePathsById(
+        processorId, "/xyz/openbmc_project/inventory", processorInterfaces,
+        "containing", processorCoreInterfaces,
+        std::bind_front(doHandleSubProcessorCorePatch, asyncResp, processorId,
+                        coreId, *enabled));
+}
+
 inline void requestRoutesSubProcessors(App& app)
 {
     BMCWEB_ROUTE(
@@ -335,6 +494,12 @@ inline void requestRoutesSubProcessors(App& app)
         .privileges(redfish::privileges::getProcessor)
         .methods(boost::beast::http::verb::get)(
             std::bind_front(handleSubProcessorCoreGet, std::ref(app)));
+
+    BMCWEB_ROUTE(
+        app, "/redfish/v1/Systems/<str>/Processors/<str>/SubProcessors/<str>/")
+        .privileges(redfish::privileges::patchProcessor)
+        .methods(boost::beast::http::verb::patch)(
+            std::bind_front(patchCpuCoreMembers, std::ref(app)));
 
     BMCWEB_ROUTE(app,
                  "/redfish/v1/Systems/<str>/Processors/<str>/SubProcessors/")
