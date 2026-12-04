@@ -253,10 +253,7 @@ add_project_arguments(
 
 # Find the dependency modules, if not found use meson wrap to get them
 # automatically during the configure step
-bmcweb_dependencies = [
-    cxx.find_library('pam'),
-    cxx.find_library('atomic'),
-]
+bmcweb_dependencies = [cxx.find_library('pam'), cxx.find_library('atomic')]
 
 openssl = dependency(
     'openssl',
@@ -279,10 +276,7 @@ if not nghttp2.found()
     cmake = import('cmake')
     opt_var = cmake.subproject_options()
     opt_var.add_cmake_defines(
-        {
-            'ENABLE_LIB_ONLY': true,
-            'BUILD_STATIC_LIBS': true,
-        },
+        {'ENABLE_LIB_ONLY': true, 'BUILD_STATIC_LIBS': true},
     )
     nghttp2_ex = cmake.subproject('nghttp2', options: opt_var)
     nghttp2 = nghttp2_ex.dependency('nghttp2_static')
