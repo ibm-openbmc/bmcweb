@@ -8,6 +8,7 @@
 #include "error_messages.hpp"
 #include "http_request.hpp"
 #include "query.hpp"
+#include "redfish-core/lib/bios.hpp"
 #include "registries.hpp"
 #include "registries/privilege_registry.hpp"
 
@@ -84,7 +85,7 @@ inline void handleMessageRoutesMessageRegistryFileGet(
                                    registry);
         return;
     }
-    if (registry == "OpenBMC")
+    if (registry == "OpenBMC" || registry == "BiosAttributeRegistry")
     {
         dmtf.clear();
     }
@@ -136,6 +137,13 @@ inline void handleMessageRegistryGet(
 {
     if (!redfish::setUpRedfishRoute(app, req, asyncResp))
     {
+        return;
+    }
+
+    if (registry == "BiosAttributeRegistry" &&
+        registryMatch == "BiosAttributeRegistry")
+    {
+        handleBiosAttributeRegistryGet(app, req, asyncResp);
         return;
     }
 
