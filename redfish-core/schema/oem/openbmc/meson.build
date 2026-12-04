@@ -1,6 +1,7 @@
 # Schemas to install: name -> json-schema version
 schemas_to_install = {
     'OpenBMCAccountService': 'v1_0_0',
+    'OpenBMCAssembly': 'v1_0_0',
     'OpenBMCManager': 'v1_1_0',
 }
 
