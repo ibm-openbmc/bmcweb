@@ -7,6 +7,7 @@
 #include "app.hpp"
 #include "dbus_monitor.hpp"
 #include "dbus_singleton.hpp"
+#include "event_dbus_monitor.hpp"
 #include "event_service_manager.hpp"
 #include "google_service_root.hpp"
 #include "hostname_monitor.hpp"
@@ -118,6 +119,22 @@ int runWebserver()
     if constexpr (BMCWEB_IBM_MANAGEMENT_CONSOLE)
     {
         crow::ibm_mc::requestRoutes(app);
+
+        // Start BMC and Host state change dbus monitor
+        crow::dbus_monitor::registerStateChangeSignal();
+        // Start Dump created signal monitor for BMC and System Dump
+        crow::dbus_monitor::registerDumpUpdateSignal();
+        // Start BIOS Attr change dbus monitor
+        crow::dbus_monitor::registerBIOSAttrUpdateSignal();
+        // Start event log entry created monitor
+        crow::dbus_monitor::registerEventLogCreatedSignal();
+        // Start PostCode change signal
+        crow::dbus_monitor::registerPostCodeChangeSignal();
+        // Start hypervisor app dbus monitor for hypervisor
+        // network configurations
+        crow::dbus_monitor::registerVMIConfigChangeSignal();
+        // Start Platform and Partition SAI state change monitor
+        crow::dbus_monitor::registerSAIStateChangeSignal();
     }
 
     if constexpr (BMCWEB_GOOGLE_API)
