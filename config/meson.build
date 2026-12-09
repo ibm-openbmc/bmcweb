@@ -17,6 +17,7 @@ feature_options = [
     'http-zstd',
     'http2',
     'hypervisor-computer-system',
+    'hypervisor-serial-socket',
     'ibm-led-extensions',
     'ibm-management-console',
     'ibm-usb-code-update',

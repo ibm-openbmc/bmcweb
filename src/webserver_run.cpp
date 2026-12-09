@@ -18,6 +18,7 @@
 #include "logging.hpp"
 #include "login_routes.hpp"
 #include "obmc_console.hpp"
+#include "obmc_hypervisor.hpp"
 #include "obmc_shell.hpp"
 #include "openbmc_dbus_rest.hpp"
 #include "persistent_data.hpp"
@@ -118,6 +119,11 @@ int runWebserver()
     if constexpr (BMCWEB_BMC_SHELL_SOCKET)
     {
         crow::obmc_shell::requestRoutes(app);
+    }
+
+    if constexpr (BMCWEB_HYPERVISOR_SERIAL_SOCKET)
+    {
+        crow::obmc_hypervisor::requestRoutes(app);
     }
 
     crow::obmc_vm::requestRoutes(app);
