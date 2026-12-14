@@ -24,7 +24,6 @@
 #include <boost/beast/http/status.hpp>
 #include <boost/beast/http/verb.hpp>
 #include <boost/url/format.hpp>
-#include <sdbusplus/asio/property.hpp>
 #include <sdbusplus/message/native_types.hpp>
 #include <sdbusplus/unpack_properties.hpp>
 
@@ -203,7 +202,7 @@ inline bool translateDHCPEnabledToIPv6AutoConfig(const std::string& inputDHCP)
 }
 
 inline std::string translateIPv6AutoConfigToDHCPEnabled(
-    const std::string& inputDHCP, const bool& ipv6AutoConfig)
+    const std::string& inputDHCP, bool ipv6AutoConfig)
 {
     if (ipv6AutoConfig)
     {
@@ -246,13 +245,13 @@ inline bool extractIpInterfaceData(
     IPv6AddressData& ipv6Address)
 {
     const std::string* address = nullptr;
-    const uint8_t* mask = nullptr;
     const std::string* gateway = nullptr;
     const std::string* origin = nullptr;
+    const uint8_t* mask = nullptr;
 
     const bool success = sdbusplus::unpackPropertiesNoThrow(
         dbus_utils::UnpackErrorPrinter(), properties, "Address", address,
-        "PrefixLength", mask, "Gateway", gateway, "Origin", origin);
+        "Gateway", gateway, "Origin", origin, "PrefixLength", mask);
 
     if (!success)
     {
@@ -277,7 +276,10 @@ inline bool extractIpInterfaceData(
     {
         if (protocol == "ipv4")
         {
-            ipv4Address.netmask = getNetmask(*mask);
+            // getNetmask() shifts by (32 - bits), which is undefined for a
+            // prefix length of 0 (the value the hypervisor network manager
+            // uses for an unconfigured address).
+            ipv4Address.netmask = (*mask == 0) ? "0.0.0.0" : getNetmask(*mask);
         }
         else
         {
@@ -408,11 +410,11 @@ inline void handleSystemConfig(
 {
     if (ifaceName == "xyz.openbmc_project.Network.SystemConfiguration")
     {
-        const std::string* hostname = nullptr;
         const std::string* defaultGateway = nullptr;
+        const std::string* hostname = nullptr;
         const bool success = sdbusplus::unpackPropertiesNoThrow(
-            dbus_utils::UnpackErrorPrinter(), properties, "HostName", hostname,
-            "DefaultGateway", defaultGateway);
+            dbus_utils::UnpackErrorPrinter(), properties, "DefaultGateway",
+            defaultGateway, "HostName", hostname);
 
         if (!success)
         {
@@ -446,9 +448,10 @@ inline bool extractHypervisorInterfaceData(
         {
             for (const std::string protocol : {"ipv4", "ipv6"})
             {
-                std::string ipAddrObj = std::format(
-                    "/xyz/openbmc_project/network/hypervisor/{}/{}/addr0",
-                    ethIfaceId, protocol);
+                sdbusplus::object_path ipAddrObj =
+                    sdbusplus::object_path(
+                        "/xyz/openbmc_project/network/hypervisor") /
+                    ethIfaceId / protocol / "addr0";
 
                 if (objpath.first == ipAddrObj)
                 {
@@ -474,8 +477,9 @@ inline bool extractHypervisorInterfaceData(
             }
 
             if (objpath.first ==
-                std::format("/xyz/openbmc_project/network/hypervisor/{}",
-                            ethIfaceId))
+                sdbusplus::object_path(
+                    "/xyz/openbmc_project/network/hypervisor") /
+                    ethIfaceId)
             {
                 idFound = true;
                 handleEthInterface(ifacePair.first, ifacePair.second, ethData,
@@ -493,6 +497,33 @@ inline bool extractHypervisorInterfaceData(
     return idFound;
 }
 
+template <typename CallbackFunc>
+void afterGetHypervisorIfaceData(
+    const std::string& ethIfaceId,
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp, CallbackFunc& callback,
+    const boost::system::error_code& ec,
+    const dbus::utility::ManagedObjectType& resp)
+{
+    EthernetInterfaceData ethData{};
+    std::vector<IPv4AddressData> ipv4Data;
+    std::vector<IPv6AddressData> ipv6Data;
+    if (ec)
+    {
+        callback(false, ethData, ipv4Data, ipv6Data);
+        return;
+    }
+
+    bool found = extractHypervisorInterfaceData(ethIfaceId, resp, ethData,
+                                                ipv4Data, ipv6Data);
+    if (!found)
+    {
+        BMCWEB_LOG_WARNING("Hypervisor Interface not found");
+        messages::resourceNotFound(asyncResp->res, "System", "hypervisor");
+        return;
+    }
+    callback(found, ethData, ipv4Data, ipv6Data);
+}
+
 /**
  * Function that retrieves all properties for given Hypervisor Ethernet
  * Interface Object from Settings Manager
@@ -508,31 +539,25 @@ void getHypervisorIfaceData(const std::string& ethIfaceId,
     sdbusplus::object_path path("/xyz/openbmc_project/network/hypervisor");
     dbus::utility::getManagedObjects(
         "xyz.openbmc_project.Network.Hypervisor", path,
-        // ast-grep-ignore: long-lambda
         [ethIfaceId, asyncResp,
          callback = std::forward<CallbackFunc>(callback)](
             const boost::system::error_code& ec,
-            const dbus::utility::ManagedObjectType& resp) {
-            EthernetInterfaceData ethData{};
-            std::vector<IPv4AddressData> ipv4Data;
-            std::vector<IPv6AddressData> ipv6Data;
-            if (ec)
-            {
-                callback(false, ethData, ipv4Data, ipv6Data);
-                return;
-            }
-
-            bool found = extractHypervisorInterfaceData(
-                ethIfaceId, resp, ethData, ipv4Data, ipv6Data);
-            if (!found)
-            {
-                BMCWEB_LOG_WARNING("Hypervisor Interface not found");
-                messages::resourceNotFound(asyncResp->res, "System",
-                                           "hypervisor");
-                return;
-            }
-            callback(found, ethData, ipv4Data, ipv6Data);
+            const dbus::utility::ManagedObjectType& resp) mutable {
+            afterGetHypervisorIfaceData(ethIfaceId, asyncResp, callback, ec,
+                                        resp);
         });
+}
+
+inline void afterDeleteHypervisorIP(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const boost::system::error_code& ec)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_ERROR("Internal error: {}", ec);
+        messages::internalError(asyncResp->res);
+        return;
+    }
 }
 
 /**
@@ -548,26 +573,13 @@ inline void deleteHypervisorIP(
     const std::string& ifaceId, const std::string& protocol,
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
 {
-    crow::connections::systemBus->async_method_call(
-        // ast-grep-ignore: long-lambda
-        [asyncResp, ifaceId](const boost::system::error_code& ec) {
-            if (ec)
-            {
-                BMCWEB_LOG_ERROR("Internal error: {}", ec);
-                messages::internalError(asyncResp->res);
-                return;
-            }
-            /*boost::urls::url url = boost::urls::format(
-                "/redfish/v1/Systems/hypervisor/EthernetInterfaces/eth{}",
-                std::to_string(ifaceId.back()));
-            std::string eventOrigin = url.buffer();
-            redfish::EventServiceManager::getInstance().sendEvent(
-                redfish::messages::resourceChanged(), eventOrigin,
-                "EthernetInterface");*/
+    dbus::utility::async_method_call(
+        [asyncResp](const boost::system::error_code& ec) {
+            afterDeleteHypervisorIP(asyncResp, ec);
         },
         "xyz.openbmc_project.Network.Hypervisor",
-        std::format("/xyz/openbmc_project/network/hypervisor/{}/{}/addr0",
-                    ifaceId, protocol),
+        sdbusplus::object_path("/xyz/openbmc_project/network/hypervisor") /
+            ifaceId / protocol / "addr0",
         "xyz.openbmc_project.Object.Delete", "Delete");
 }
 
@@ -591,10 +603,12 @@ inline void parseInterfaceData(nlohmann::json& jsonResponse,
     jsonResponse["StatelessAddressAutoConfig"]["IPv6AutoConfigEnabled"] =
         translateDHCPEnabledToIPv6AutoConfig(ethData.dhcpEnabled);
 
-    jsonResponse["DHCPv6"]["OperatingMode"] = "Enabled";
+    jsonResponse["DHCPv6"]["OperatingMode"] =
+        ethernet_interface::DHCPv6OperatingMode::Enabled;
     if (!translateDhcpEnabledToBool(ethData.dhcpEnabled, false))
     {
-        jsonResponse["DHCPv6"]["OperatingMode"] = "Disabled";
+        jsonResponse["DHCPv6"]["OperatingMode"] =
+            ethernet_interface::DHCPv6OperatingMode::Disabled;
     }
 
     nlohmann::json& ipv4Array = jsonResponse["IPv4Addresses"];
@@ -631,16 +645,9 @@ inline void parseInterfaceData(nlohmann::json& jsonResponse,
         ipv6GatewayStr = "::";
     }
 
-    nlohmann::json& ipv6StaticDefaultGw =
-        jsonResponse["IPv6StaticDefaultGateways"];
-    ipv6StaticDefaultGw = nlohmann::json::array();
-    nlohmann::json& ipv6Array = jsonResponse["IPv6Addresses"];
-    nlohmann::json& ipv6StaticArray = jsonResponse["IPv6StaticAddresses"];
-    ipv6Array = nlohmann::json::array();
-    ipv6StaticArray = nlohmann::json::array();
-    nlohmann::json& ipv6AddrPolicyTable =
-        jsonResponse["IPv6AddressPolicyTable"];
-    ipv6AddrPolicyTable = nlohmann::json::array();
+    nlohmann::json::array_t ipv6StaticGatewayArray;
+    nlohmann::json::array_t ipv6Array;
+    nlohmann::json::array_t ipv6StaticArray;
     bool ipv6IsActive = false;
 
     for (const auto& ipv6Config : ipv6Data)
@@ -661,18 +668,24 @@ inline void parseInterfaceData(nlohmann::json& jsonResponse,
                 nlohmann::json::object_t ipv6Static;
                 ipv6Static["Address"] = ipv6["Address"];
                 ipv6Static["PrefixLength"] = ipv6["PrefixLength"];
-                ipv6StaticArray.emplace_back(ipv6Static);
+                ipv6StaticArray.emplace_back(std::move(ipv6Static));
                 if (ipv6GatewayStr != "::")
                 {
-                    nlohmann::json::object_t ipv6StaticDefaultGwObj;
-                    ipv6StaticDefaultGwObj["Address"] = ipv6GatewayStr;
-                    ipv6StaticDefaultGw.emplace_back(ipv6StaticDefaultGwObj);
+                    nlohmann::json::object_t ipv6Gateway;
+                    ipv6Gateway["Address"] = ipv6GatewayStr;
+                    ipv6StaticGatewayArray.emplace_back(std::move(ipv6Gateway));
                 }
             }
             ipv6Array.emplace_back(std::move(ipv6));
         }
         jsonResponse["IPv6DefaultGateway"] = ipv6GatewayStr;
     }
+
+    jsonResponse["IPv6StaticDefaultGateways"] =
+        std::move(ipv6StaticGatewayArray);
+    jsonResponse["IPv6Addresses"] = std::move(ipv6Array);
+    jsonResponse["IPv6StaticAddresses"] = std::move(ipv6StaticArray);
+    jsonResponse["IPv6AddressPolicyTable"] = nlohmann::json::array_t();
 
     if (ipv4IsActive)
     {
@@ -738,17 +751,13 @@ inline void setIpv6DhcpOperatingMode(
         }
     }
 
-    sdbusplus::asio::setProperty(
-        *crow::connections::systemBus, "xyz.openbmc_project.Network.Hypervisor",
-        "/xyz/openbmc_project/network/hypervisor/" + ifaceId,
+    setDbusProperty(
+        asyncResp, "DHCPv6/OperatingMode",
+        "xyz.openbmc_project.Network.Hypervisor",
+        sdbusplus::object_path("/xyz/openbmc_project/network/hypervisor") /
+            ifaceId,
         "xyz.openbmc_project.Network.EthernetInterface", "DHCPEnabled",
-        ipv6DHCP, [asyncResp](const boost::system::error_code& ec) {
-            if (ec)
-            {
-                BMCWEB_LOG_ERROR("Internal error. ec: {}", ec);
-                messages::internalError(asyncResp->res);
-            }
-        });
+        ipv6DHCP);
 }
 
 inline void setDHCPEnabled(const std::string& ifaceId,
@@ -807,12 +816,49 @@ inline void setDHCPEnabled(const std::string& ifaceId,
                 "xyz.openbmc_project.Network.EthernetInterface.DHCPConf.v6stateless";
         }
     }
-    setDbusProperty(asyncResp, "DHCPEnabled",
-                    "xyz.openbmc_project.Network.Hypervisor",
-                    sdbusplus::object_path(
-                        "/xyz/openbmc_project/network/hypervisor/" + ifaceId),
-                    "xyz.openbmc_project.Network.EthernetInterface",
-                    "DHCPEnabled", ipv4DHCP);
+    setDbusProperty(
+        asyncResp, "DHCPEnabled", "xyz.openbmc_project.Network.Hypervisor",
+        sdbusplus::object_path("/xyz/openbmc_project/network/hypervisor") /
+            ifaceId,
+        "xyz.openbmc_project.Network.EthernetInterface", "DHCPEnabled",
+        ipv4DHCP);
+}
+
+inline void afterCreateHypervisorIP(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::string& ifaceId, const std::string& address,
+    const boost::system::error_code& ec)
+{
+    if ((ec == boost::system::errc::invalid_argument) ||
+        (ec == boost::system::errc::argument_list_too_long))
+    {
+        BMCWEB_LOG_WARNING(
+            "Static IP configuration failed. Invalid argument/Argument list too long. ec: {}, ec.value: {}",
+            ec.message(), ec.value());
+        messages::invalidObject(
+            asyncResp->res,
+            boost::urls::format(
+                "/redfish/v1/Systems/hypervisor/EthernetInterfaces/{}",
+                ifaceId));
+        return;
+    }
+
+    if (ec == boost::system::errc::io_error)
+    {
+        BMCWEB_LOG_WARNING(
+            "Static IP configuration failed. ec: {}, ec.value: {}",
+            ec.message(), ec.value());
+        messages::propertyValueFormatError(asyncResp->res, address, "Address");
+        return;
+    }
+
+    if (ec)
+    {
+        BMCWEB_LOG_ERROR(
+            "Static IP configuration failed with internal error. ec: {}, ec.value: {}",
+            ec.message(), ec.value());
+        messages::internalError(asyncResp->res);
+    }
 }
 
 /**
@@ -833,206 +879,167 @@ inline void createHypervisorIP(
     const std::string& protocol,
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
 {
-    crow::connections::systemBus->async_method_call(
-        // ast-grep-ignore: long-lambda
+    dbus::utility::async_method_call(
         [asyncResp, ifaceId, address](const boost::system::error_code& ec) {
-            if (ec)
-            {
-                if ((ec == boost::system::errc::invalid_argument) ||
-                    (ec == boost::system::errc::argument_list_too_long))
-                {
-                    BMCWEB_LOG_WARNING(
-                        "Static IP configuration failed. Invalid argument/Argument list too long. ec: {}, ec.value: {}",
-                        ec.message(), ec.value());
-                    messages::invalidObject(
-                        asyncResp->res,
-                        boost::urls::format(
-                            "/redfish/v1/Systems/hypervisor/EthernetInterfaces/{}",
-                            ifaceId));
-                }
-                else if (ec == boost::system::errc::io_error)
-                {
-                    BMCWEB_LOG_WARNING(
-                        "Static IP configuration failed. ec: {}, ec.value: {}",
-                        ec.message(), ec.value());
-                    messages::propertyValueFormatError(asyncResp->res, address,
-                                                       "Address");
-                }
-                else
-                {
-                    BMCWEB_LOG_ERROR(
-                        "Static IP configuration failed with internal error. ec: {}, ec.value: {}",
-                        ec.message(), ec.value());
-                    messages::internalError(asyncResp->res);
-                }
-
-                return;
-            }
+            afterCreateHypervisorIP(asyncResp, ifaceId, address, ec);
         },
         "xyz.openbmc_project.Network.Hypervisor",
-        "/xyz/openbmc_project/network/hypervisor/" + ifaceId,
+        sdbusplus::object_path("/xyz/openbmc_project/network/hypervisor") /
+            ifaceId,
         "xyz.openbmc_project.Network.IP.Create", "IP", protocol, address,
         prefixLength, gateway);
 }
 
 inline void handleHypervisorIPv4StaticPatch(
     const std::string& clientIp, const std::string& ifaceId,
-    const nlohmann::json& input, const EthernetInterfaceData& ethData,
+    std::vector<std::variant<nlohmann::json::object_t, std::nullptr_t>>& input,
+    const EthernetInterfaceData& ethData,
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
 {
-    if ((!input.is_array()) || input.empty())
-    {
-        messages::propertyValueTypeError(asyncResp->res, input,
-                                         "IPv4StaticAddresses");
-        return;
-    }
-
     // Hypervisor considers the first IP address in the array list
     // as the Hypervisor's virtual management interface supports single IPv4
     // address
-    const nlohmann::json& thisJson = input[0];
-
-    if (!thisJson.is_null() && !thisJson.empty())
+    std::variant<nlohmann::json::object_t, std::nullptr_t>& thisJson = input[0];
+    nlohmann::json::object_t* obj =
+        std::get_if<nlohmann::json::object_t>(&thisJson);
+    if (obj == nullptr)
     {
-        // For the error string
-        std::string pathString = "IPv4StaticAddresses/1";
-        std::string address;
-        std::string subnetMask;
-        std::string gateway;
-        nlohmann::json thisJsonCopy = thisJson;
-        if (!json_util::readJson(thisJsonCopy, asyncResp->res, "Address",
-                                 address, "SubnetMask", subnetMask, "Gateway",
-                                 gateway))
-        {
-            return;
-        }
-
-        uint8_t prefixLength = 0;
-        bool errorInEntry = false;
-        if (!ip_util::ipv4VerifyIpAndGetBitcount(address))
-        {
-            messages::propertyValueFormatError(asyncResp->res, address,
-                                               pathString + "/Address");
-            errorInEntry = true;
-        }
-        if (!ip_util::ipv4VerifyIpAndGetBitcount(subnetMask, &prefixLength))
-        {
-            messages::propertyValueFormatError(asyncResp->res, subnetMask,
-                                               pathString + "/SubnetMask");
-            errorInEntry = true;
-        }
-        if (!ip_util::ipv4VerifyIpAndGetBitcount(gateway))
-        {
-            messages::propertyValueFormatError(asyncResp->res, gateway,
-                                               pathString + "/Gateway");
-            errorInEntry = true;
-        }
-
-        if (errorInEntry)
-        {
-            return;
-        }
-
-        BMCWEB_LOG_DEBUG(
-            "INFO: Static ip configuration request from client: {} - IP Address: {}, Gateway: {}, Prefix Length: {}",
-            clientIp, address, gateway, static_cast<int64_t>(prefixLength));
-        // Set the DHCPEnabled to false since the Static IPv4 is set
-        setDHCPEnabled(ifaceId, ethData, false, asyncResp);
-        BMCWEB_LOG_DEBUG("Calling createHypervisorIP on : {},{}", ifaceId,
-                         address);
-        createHypervisorIP(ifaceId, prefixLength, gateway, address,
-                           "xyz.openbmc_project.Network.IP.Protocol.IPv4",
-                           asyncResp);
+        deleteHypervisorIP(ifaceId, "ipv4", asyncResp);
+        return;
     }
-    else
+    if (obj->empty())
     {
-        if (thisJson.is_null())
-        {
-            deleteHypervisorIP(ifaceId, "ipv4", asyncResp);
-        }
+        return;
     }
+
+    // For the error string
+    std::string pathString = "IPv4StaticAddresses/1";
+    std::string address;
+    std::string subnetMask;
+    std::string gateway;
+    if (!json_util::readJsonObject(  //
+            *obj, asyncResp->res,    //
+            "Address", address,      //
+            "Gateway", gateway,      //
+            "SubnetMask", subnetMask //
+            ))
+    {
+        return;
+    }
+
+    uint8_t prefixLength = 0;
+    bool errorInEntry = false;
+    if (!ip_util::ipv4VerifyIpAndGetBitcount(address))
+    {
+        messages::propertyValueFormatError(asyncResp->res, address,
+                                           pathString + "/Address");
+        errorInEntry = true;
+    }
+    if (!ip_util::ipv4VerifyIpAndGetBitcount(subnetMask, &prefixLength))
+    {
+        messages::propertyValueFormatError(asyncResp->res, subnetMask,
+                                           pathString + "/SubnetMask");
+        errorInEntry = true;
+    }
+    if (!ip_util::ipv4VerifyIpAndGetBitcount(gateway))
+    {
+        messages::propertyValueFormatError(asyncResp->res, gateway,
+                                           pathString + "/Gateway");
+        errorInEntry = true;
+    }
+
+    if (errorInEntry)
+    {
+        return;
+    }
+
+    BMCWEB_LOG_DEBUG(
+        "INFO: Static ip configuration request from client: {} - IP Address: {}, Gateway: {}, Prefix Length: {}",
+        clientIp, address, gateway, static_cast<int64_t>(prefixLength));
+    // Set the DHCPEnabled to false since the Static IPv4 is set
+    setDHCPEnabled(ifaceId, ethData, false, asyncResp);
+    BMCWEB_LOG_DEBUG("Calling createHypervisorIP on : {},{}", ifaceId, address);
+    createHypervisorIP(ifaceId, prefixLength, gateway, address,
+                       "xyz.openbmc_project.Network.IP.Protocol.IPv4",
+                       asyncResp);
 }
 
 inline void handleHypervisorIPv6StaticPatch(
-    const crow::Request& req, const std::string& ifaceId,
-    const nlohmann::json& input, const EthernetInterfaceData& ethData,
+    const std::string& clientIp, const std::string& ifaceId,
+    std::vector<std::variant<nlohmann::json::object_t, std::nullptr_t>>& input,
+    const EthernetInterfaceData& ethData,
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
 {
-    if ((!input.is_array()) || input.empty())
+    // Hypervisor considers the first IP address in the array list
+    // as the Hypervisor's virtual management interface supports single IPv6
+    // address
+    std::variant<nlohmann::json::object_t, std::nullptr_t>& thisJson = input[0];
+    nlohmann::json::object_t* obj =
+        std::get_if<nlohmann::json::object_t>(&thisJson);
+    if (obj == nullptr)
     {
-        messages::propertyValueTypeError(asyncResp->res, input,
-                                         "IPv6StaticAddresses");
+        deleteHypervisorIP(ifaceId, "ipv6", asyncResp);
+        return;
+    }
+    if (obj->empty())
+    {
         return;
     }
 
-    // Hypervisor considers the first IP address in the array list
-    // as the Hypervisor's virtual management interface supports single IPv4
-    // address
-    const nlohmann::json& thisJson = input[0];
-
-    if (!thisJson.is_null() && !thisJson.empty())
+    // For the error string
+    std::string pathString = "IPv6StaticAddresses/1";
+    std::optional<std::string> address;
+    std::optional<uint8_t> prefixLen;
+    std::optional<std::string> gateway;
+    if (!json_util::readJsonObject(    //
+            *obj, asyncResp->res,      //
+            "Address", address,        //
+            "PrefixLength", prefixLen, //
+            "Gateway", gateway         //
+            ))
     {
-        // For the error string
-        std::string pathString = "IPv6StaticAddresses/1";
-        std::optional<std::string> address;
-        std::optional<uint8_t> prefixLen;
-        std::optional<std::string> gateway;
-        nlohmann::json thisJsonCopy = thisJson;
-        if (!json_util::readJson(thisJsonCopy, asyncResp->res, "Address",
-                                 address, "PrefixLength", prefixLen, "Gateway",
-                                 gateway))
-        {
-            return;
-        }
-
-        if (!address)
-        {
-            messages::propertyMissing(asyncResp->res, pathString + "/Address");
-            return;
-        }
-
-        if (!gateway)
-        {
-            // Since gateway is optional, replace it with default value
-            gateway = "::";
-        }
-
-        if (!prefixLen)
-        {
-            messages::propertyMissing(asyncResp->res,
-                                      pathString + "/PrefixLength");
-            return;
-        }
-
-        BMCWEB_LOG_INFO(
-            "Static ip configuration request from client: {} - IP Address: {}, Gateway: {}, Prefix Length: {}",
-            req.session->clientIp, *address, *gateway,
-            static_cast<int64_t>(*prefixLen));
-        // Set the DHCPEnabled to false since the Static IPv6 is set
-        setIpv6DhcpOperatingMode(ifaceId, ethData, "Disabled", asyncResp);
-        createHypervisorIP(ifaceId, *prefixLen, *gateway, *address,
-                           "xyz.openbmc_project.Network.IP.Protocol.IPv6",
-                           asyncResp);
+        return;
     }
-    else
+
+    if (!address)
     {
-        if (thisJson.is_null())
-        {
-            deleteHypervisorIP(ifaceId, "ipv6", asyncResp);
-        }
+        messages::propertyMissing(asyncResp->res, pathString + "/Address");
+        return;
     }
+
+    if (!gateway)
+    {
+        // Since gateway is optional, replace it with default value
+        gateway = "::";
+    }
+
+    if (!prefixLen)
+    {
+        messages::propertyMissing(asyncResp->res, pathString + "/PrefixLength");
+        return;
+    }
+
+    BMCWEB_LOG_INFO(
+        "Static ip configuration request from client: {} - IP Address: {}, Gateway: {}, Prefix Length: {}",
+        clientIp, *address, *gateway, static_cast<int64_t>(*prefixLen));
+    // Set the DHCPEnabled to false since the Static IPv6 is set
+    setIpv6DhcpOperatingMode(ifaceId, ethData, "Disabled", asyncResp);
+    createHypervisorIP(ifaceId, *prefixLen, *gateway, *address,
+                       "xyz.openbmc_project.Network.IP.Protocol.IPv6",
+                       asyncResp);
 }
 
 inline void handleHypervisorV6DefaultGatewayPatch(
     const std::string& ifaceId, const std::string& ipv6DefaultGateway,
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
 {
-    setDbusProperty(asyncResp, "IPv6StaticDefaultGateways",
-                    "xyz.openbmc_project.Network.Hypervisor",
-                    sdbusplus::object_path(
-                        "/xyz/openbmc_project/network/hypervisor/" + ifaceId),
-                    "xyz.openbmc_project.Network.EthernetInterface",
-                    "DefaultGateway6", ipv6DefaultGateway);
+    setDbusProperty(
+        asyncResp, "IPv6StaticDefaultGateways",
+        "xyz.openbmc_project.Network.Hypervisor",
+        sdbusplus::object_path("/xyz/openbmc_project/network/hypervisor") /
+            ifaceId,
+        "xyz.openbmc_project.Network.EthernetInterface", "DefaultGateway6",
+        ipv6DefaultGateway);
 }
 
 inline void handleHypervisorHostnamePatch(
@@ -1057,7 +1064,7 @@ inline void handleHypervisorHostnamePatch(
 
 inline void handleHypervisorSLAACAutoConfigPatch(
     const std::string& ifaceId, const EthernetInterfaceData& ethData,
-    const bool& ipv6AutoConfigEnabled,
+    bool ipv6AutoConfigEnabled,
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
 {
     const std::string dhcp = translateIPv6AutoConfigToDHCPEnabled(
@@ -1066,8 +1073,8 @@ inline void handleHypervisorSLAACAutoConfigPatch(
     setDbusProperty(
         asyncResp, "StatelessAddressAutoConfig/IPv6AutoConfigEnabled",
         "xyz.openbmc_project.Network.Hypervisor",
-        sdbusplus::object_path(
-            "/xyz/openbmc_project/network/hypervisor/" + ifaceId),
+        sdbusplus::object_path("/xyz/openbmc_project/network/hypervisor") /
+            ifaceId,
         "xyz.openbmc_project.Network.EthernetInterface", "DHCPEnabled", dhcp);
 }
 
@@ -1077,8 +1084,8 @@ inline void setIPv4InterfaceEnabled(
 {
     setDbusProperty(
         asyncResp, "InterfaceEnabled", "xyz.openbmc_project.Network.Hypervisor",
-        std::format("/xyz/openbmc_project/network/hypervisor/{}/ipv4/addr0",
-                    ifaceId),
+        sdbusplus::object_path("/xyz/openbmc_project/network/hypervisor") /
+            ifaceId / "ipv4" / "addr0",
         "xyz.openbmc_project.Object.Enable", "Enabled", isActive);
 }
 
@@ -1166,6 +1173,38 @@ inline void handleHypervisorEthernetInterfaceGet(
         });
 }
 
+inline void afterHandleHypervisorSystemGet(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const boost::system::error_code& ec)
+{
+    if (ec)
+    {
+        BMCWEB_LOG_WARNING("Resource not found: hypervisor");
+        messages::resourceNotFound(asyncResp->res, "System", "hypervisor");
+        return;
+    }
+    BMCWEB_LOG_DEBUG("Hypervisor is available");
+
+    asyncResp->res.jsonValue["@odata.type"] =
+        "#ComputerSystem.v1_6_0.ComputerSystem";
+    asyncResp->res.jsonValue["@odata.id"] = "/redfish/v1/Systems/hypervisor";
+    asyncResp->res.jsonValue["Description"] = "Hypervisor";
+    asyncResp->res.jsonValue["Name"] = "Hypervisor";
+    asyncResp->res.jsonValue["Id"] = "hypervisor";
+    asyncResp->res.jsonValue["SystemType"] = computer_system::SystemType::OS;
+    nlohmann::json::array_t managedBy;
+    nlohmann::json::object_t manager;
+    manager["@odata.id"] = boost::urls::format("/redfish/v1/Managers/{}",
+                                               BMCWEB_REDFISH_MANAGER_URI_NAME);
+    managedBy.emplace_back(std::move(manager));
+    asyncResp->res.jsonValue["Links"]["ManagedBy"] = std::move(managedBy);
+    asyncResp->res.jsonValue["EthernetInterfaces"]["@odata.id"] =
+        "/redfish/v1/Systems/hypervisor/EthernetInterfaces";
+    getHypervisorState(asyncResp);
+    getHypervisorActions(asyncResp);
+    // TODO: Add "SystemType" : "hypervisor"
+}
+
 inline void handleHypervisorSystemGet(
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp)
 {
@@ -1173,53 +1212,81 @@ inline void handleHypervisorSystemGet(
         "xyz.openbmc_project.Network.Hypervisor",
         "/xyz/openbmc_project/network/hypervisor/config",
         "xyz.openbmc_project.Network.SystemConfiguration", "HostName",
-        // ast-grep-ignore: long-lambda
         [asyncResp](const boost::system::error_code& ec,
                     const std::string& /*hostName*/) {
-            if (ec)
-            {
-                BMCWEB_LOG_WARNING("Resource not found: hypervisor");
-                messages::resourceNotFound(asyncResp->res, "System",
-                                           "hypervisor");
-                return;
-            }
-            BMCWEB_LOG_DEBUG("Hypervisor is available");
-
-            asyncResp->res.jsonValue["@odata.type"] =
-                "#ComputerSystem.v1_6_0.ComputerSystem";
-            asyncResp->res.jsonValue["@odata.id"] =
-                "/redfish/v1/Systems/hypervisor";
-            asyncResp->res.jsonValue["Description"] = "Hypervisor";
-            asyncResp->res.jsonValue["Name"] = "Hypervisor";
-            asyncResp->res.jsonValue["Id"] = "hypervisor";
-            asyncResp->res.jsonValue["SystemType"] =
-                computer_system::SystemType::OS;
-            nlohmann::json::array_t managedBy;
-            nlohmann::json::object_t manager;
-            manager["@odata.id"] = boost::urls::format(
-                "/redfish/v1/Managers/{}", BMCWEB_REDFISH_MANAGER_URI_NAME);
-            managedBy.emplace_back(std::move(manager));
-            asyncResp->res.jsonValue["Links"]["ManagedBy"] =
-                std::move(managedBy);
-            asyncResp->res.jsonValue["EthernetInterfaces"]["@odata.id"] =
-                "/redfish/v1/Systems/hypervisor/EthernetInterfaces";
-            getHypervisorState(asyncResp);
-            getHypervisorActions(asyncResp);
-            // TODO: Add "SystemType" : "hypervisor"
+            afterHandleHypervisorSystemGet(asyncResp, ec);
         });
 }
 
+template <typename Entry>
+nlohmann::json toJsonArray(const std::vector<Entry>& entries)
+{
+    nlohmann::json::array_t out;
+    out.reserve(entries.size());
+    for (const Entry& entry : entries)
+    {
+        out.emplace_back(std::visit(
+            [](const auto& val) { return nlohmann::json(val); }, entry));
+    }
+    return out;
+}
+
+/**
+ * @brief Validates a static address array in a PATCH request. Shared by IPv4
+ * and IPv6 handling.
+ *
+ * @return true if the entry should be applied, false if the request was
+ * rejected (error added to response) or the entry should be skipped.
+ */
+inline bool validateStaticAddressesPatch(
+    const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
+    const std::vector<std::variant<nlohmann::json::object_t, std::nullptr_t>>&
+        staticAddresses,
+    std::string_view propertyName, bool dhcpEnabled)
+{
+    if (staticAddresses.empty())
+    {
+        messages::propertyValueTypeError(asyncResp->res,
+                                         nlohmann::json::array(), propertyName);
+        return false;
+    }
+
+    // One and only one hypervisor instance supported
+    if (staticAddresses.size() != 1)
+    {
+        messages::propertyValueFormatError(
+            asyncResp->res, toJsonArray(staticAddresses), propertyName);
+        return false;
+    }
+
+    if (std::holds_alternative<std::nullptr_t>(staticAddresses[0]) &&
+        dhcpEnabled)
+    {
+        BMCWEB_LOG_INFO("Skipping delete: DHCP enabled on interface");
+        return false;
+    }
+    return true;
+}
+
 inline void handleHypervisorPatchFromIfaceData(
-    const crow::Request& req, const std::string& clientIp,
+    const std::string& clientIp,
     const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
     const std::string& ifaceId, const std::optional<std::string>& hostName,
-    const std::optional<std::vector<nlohmann::json>>& ipv4StaticAddresses,
-    const std::optional<std::vector<nlohmann::json>>& ipv6StaticAddresses,
+    std::optional<
+        std::vector<std::variant<nlohmann::json::object_t, std::nullptr_t>>>&
+        ipv4StaticAddresses,
+    std::optional<
+        std::vector<std::variant<nlohmann::json::object_t, std::nullptr_t>>>&
+        ipv6StaticAddresses,
     const std::optional<bool>& ipv4DHCPEnabled,
     const std::optional<std::string>& ipv6OperatingMode,
-    const std::optional<nlohmann::json::array_t>& ipv6StaticDefaultGateways,
+    std::optional<std::vector<
+        std::variant<std::string, nlohmann::json::object_t, std::nullptr_t>>>&
+        ipv6StaticDefaultGateways,
     const std::optional<bool>& ipv6AutoConfigEnabled, const bool& success,
-    const EthernetInterfaceData& ethData)
+    const EthernetInterfaceData& ethData,
+    const std::vector<IPv4AddressData>& /*ipv4Data*/,
+    const std::vector<IPv6AddressData>& /*ipv6Data*/)
 {
     if (!success)
     {
@@ -1230,61 +1297,23 @@ inline void handleHypervisorPatchFromIfaceData(
 
     if (ipv4StaticAddresses)
     {
-        const nlohmann::json& ipv4Static = *ipv4StaticAddresses;
-        if (ipv4Static.empty())
+        if (validateStaticAddressesPatch(
+                asyncResp, *ipv4StaticAddresses, "IPv4StaticAddresses",
+                translateDhcpEnabledToBool(ethData.dhcpEnabled, true)))
         {
-            messages::propertyValueTypeError(asyncResp->res, ipv4Static,
-                                             "IPv4StaticAddresses");
-            return;
-        }
-
-        if (ipv4Static.size() != 1)
-        {
-            messages::propertyValueFormatError(asyncResp->res, ipv4Static,
-                                               "IPv4StaticAddresses");
-            return;
-        }
-
-        const nlohmann::json& ipv4Json = ipv4Static[0];
-        if (ipv4Json.is_null() &&
-            translateDhcpEnabledToBool(ethData.dhcpEnabled, true))
-        {
-            BMCWEB_LOG_INFO("Skipping delete: DHCP enabled on interface");
-        }
-        else
-        {
-            handleHypervisorIPv4StaticPatch(clientIp, ifaceId, ipv4Static,
-                                            ethData, asyncResp);
+            handleHypervisorIPv4StaticPatch(
+                clientIp, ifaceId, *ipv4StaticAddresses, ethData, asyncResp);
         }
     }
 
     if (ipv6StaticAddresses)
     {
-        const nlohmann::json& ipv6Static = *ipv6StaticAddresses;
-        if (ipv6Static.empty())
+        if (validateStaticAddressesPatch(
+                asyncResp, *ipv6StaticAddresses, "IPv6StaticAddresses",
+                translateDhcpEnabledToBool(ethData.dhcpEnabled, false)))
         {
-            messages::propertyValueTypeError(asyncResp->res, ipv6Static,
-                                             "IPv6StaticAddresses");
-            return;
-        }
-
-        if (ipv6Static.size() != 1)
-        {
-            messages::propertyValueFormatError(asyncResp->res, ipv6Static,
-                                               "IPv6StaticAddresses");
-            return;
-        }
-
-        const nlohmann::json& ipv6Json = ipv6Static[0];
-        if (ipv6Json.is_null() &&
-            translateDhcpEnabledToBool(ethData.dhcpEnabled, false))
-        {
-            BMCWEB_LOG_INFO("Skipping delete: DHCP enabled on interface");
-        }
-        else
-        {
-            handleHypervisorIPv6StaticPatch(req, ifaceId, ipv6Static, ethData,
-                                            asyncResp);
+            handleHypervisorIPv6StaticPatch(
+                clientIp, ifaceId, *ipv6StaticAddresses, ethData, asyncResp);
         }
     }
 
@@ -1325,14 +1354,22 @@ inline void handleHypervisorPatchFromIfaceData(
 
         if (ipv6StaticDefaultGateways->size() > 1)
         {
-            messages::propertyValueModified(asyncResp->res,
-                                            "IPv6StaticDefaultGateways",
-                                            ipv6StaticDefaultGateways->front());
+            messages::propertyValueModified(
+                asyncResp->res, "IPv6StaticDefaultGateways",
+                toJsonArray(*ipv6StaticDefaultGateways).front());
         }
 
-        const auto& firstGateway = ipv6StaticDefaultGateways->front();
-        handleHypervisorV6DefaultGatewayPatch(
-            ifaceId, firstGateway.is_null() ? "::" : firstGateway, asyncResp);
+        // Only the first entry is used. Anything other than a string
+        // resets the gateway to the default.
+        std::string firstGatewayStr = "::";
+        if (const std::string* gw =
+                std::get_if<std::string>(&ipv6StaticDefaultGateways->front());
+            gw != nullptr)
+        {
+            firstGatewayStr = *gw;
+        }
+        handleHypervisorV6DefaultGatewayPatch(ifaceId, firstGatewayStr,
+                                              asyncResp);
     }
 }
 
@@ -1345,26 +1382,32 @@ inline void handleHypervisorEthernetInterfacePatch(
     {
         return;
     }
-    std::optional<std::string> hostName;
-    std::optional<std::vector<nlohmann::json>> ipv4StaticAddresses;
-    std::optional<std::vector<nlohmann::json>> ipv6StaticAddresses;
-    std::optional<nlohmann::json> ipv4Addresses;
     std::optional<bool> ipv4DHCPEnabled;
-    std::optional<std::string> ipv6OperatingMode;
     std::optional<bool> ipv6AutoConfigEnabled;
-    std::optional<nlohmann::json::array_t> ipv6StaticDefaultGateways;
+    std::optional<std::string> hostName;
+    std::optional<std::string> ipv6OperatingMode;
+    std::optional<std::vector<nlohmann::json::object_t>> ipv4Addresses;
+    std::optional<
+        std::vector<std::variant<nlohmann::json::object_t, std::nullptr_t>>>
+        ipv4StaticAddresses;
+    std::optional<
+        std::vector<std::variant<nlohmann::json::object_t, std::nullptr_t>>>
+        ipv6StaticAddresses;
+    std::optional<std::vector<
+        std::variant<std::string, nlohmann::json::object_t, std::nullptr_t>>>
+        ipv6StaticDefaultGateways;
 
     if (!json_util::readJsonPatch(
-            req, asyncResp->res,                                   //
-            "HostName", hostName,                                  //
-            "IPv4StaticAddresses", ipv4StaticAddresses,            //
-            "IPv6StaticAddresses", ipv6StaticAddresses,            //
-            "IPv4Addresses", ipv4Addresses,                        //
-            "DHCPv4/DHCPEnabled", ipv4DHCPEnabled,                 //
-            "DHCPv6/OperatingMode", ipv6OperatingMode,             //
+            req, asyncResp->res,                                    //
+            "DHCPv4/DHCPEnabled", ipv4DHCPEnabled,                  //
+            "DHCPv6/OperatingMode", ipv6OperatingMode,              //
+            "HostName", hostName,                                   //
+            "IPv4Addresses", ipv4Addresses,                         //
+            "IPv4StaticAddresses", ipv4StaticAddresses,             //
+            "IPv6StaticAddresses", ipv6StaticAddresses,             //
+            "IPv6StaticDefaultGateways", ipv6StaticDefaultGateways, //
             "StatelessAddressAutoConfig/IPv6AutoConfigEnabled",
-            ipv6AutoConfigEnabled,                                 //
-            "IPv6StaticDefaultGateways", ipv6StaticDefaultGateways //
+            ipv6AutoConfigEnabled                                   //
             ))
     {
         return;
@@ -1378,23 +1421,12 @@ inline void handleHypervisorEthernetInterfacePatch(
 
     const std::string& clientIp = req.session->clientIp;
     getHypervisorIfaceData(
-        ifaceId, asyncResp, //
-        // ast-grep-ignore: long-lambda
-        [req, clientIp, asyncResp, ifaceId, hostName = std::move(hostName),
-         ipv4StaticAddresses = std::move(ipv4StaticAddresses),
-         ipv6StaticAddresses = std::move(ipv6StaticAddresses), ipv4DHCPEnabled,
-         ipv6OperatingMode,
-         ipv6StaticDefaultGateways = std::move(ipv6StaticDefaultGateways),
-         ipv6AutoConfigEnabled](const bool& success,
-                                const EthernetInterfaceData& ethData,
-                                const std::vector<IPv4AddressData>&,
-                                const std::vector<IPv6AddressData>&) {
-            handleHypervisorPatchFromIfaceData(
-                req, clientIp, asyncResp, ifaceId, hostName,
-                ipv4StaticAddresses, ipv6StaticAddresses, ipv4DHCPEnabled,
-                ipv6OperatingMode, ipv6StaticDefaultGateways,
-                ipv6AutoConfigEnabled, success, ethData);
-        });
+        ifaceId, asyncResp,
+        std::bind_front(
+            handleHypervisorPatchFromIfaceData, clientIp, asyncResp, ifaceId,
+            std::move(hostName), std::move(ipv4StaticAddresses),
+            std::move(ipv6StaticAddresses), ipv4DHCPEnabled, ipv6OperatingMode,
+            std::move(ipv6StaticDefaultGateways), ipv6AutoConfigEnabled));
     asyncResp->res.result(boost::beast::http::status::accepted);
 }
 
