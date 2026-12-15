@@ -26,6 +26,7 @@
 #include "utils/dbus_utils.hpp"
 #include "utils/json_utils.hpp"
 #include "utils/manager_utils.hpp"
+#include "utils/reset_hold_utils.hpp"
 #include "utils/sw_utils.hpp"
 #include "utils/systemd_utils.hpp"
 #include "utils/time_utils.hpp"
@@ -1071,6 +1072,12 @@ inline void requestRoutesManagerResetAction(App& app)
         .privileges(redfish::privileges::postManager)
         .methods(boost::beast::http::verb::post)(
             std::bind_front(handleManagerResetAction, std::ref(app)));
+
+    BMCWEB_ROUTE(app,
+                 "/redfish/v1/Managers/<str>/Actions/Oem/IBM.ResetControl/")
+        .privileges(redfish::privileges::postManager)
+        .methods(boost::beast::http::verb::post)(std::bind_front(
+            reset_hold_utils::handleIBMResetControlAction, std::ref(app)));
 
     BMCWEB_ROUTE(app,
                  "/redfish/v1/Managers/<str>/Actions/Manager.ResetToDefaults/")
