@@ -87,9 +87,13 @@ class Handler : public std::enable_shared_from_this<Handler>
             auto userName = session->getUserName();
             if (!userName.empty())
             {
-                execl("/bin/login", "/bin/login", "-f", userName.c_str(), NULL);
-                // execl only returns on fail
-                BMCWEB_LOG_ERROR("execl() for /bin/login failed: {}", errno);
+                std::string prog = "/bin/login";
+                std::string arg1 = "-f";
+                std::array<char*, 5> args = {prog.data(), arg1.data(),
+                                             userName.data(), nullptr};
+                execv(prog.c_str(), args.data());
+                // execv only returns on fail
+                BMCWEB_LOG_ERROR("execv() for /bin/login failed: {}", errno);
                 session->close("Internal Error Login failed");
             }
             else

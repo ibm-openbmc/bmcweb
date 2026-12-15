@@ -2698,8 +2698,7 @@ inline bool handleOemPatch(const std::shared_ptr<bmcweb::AsyncResp>& asyncResp,
         }
         try
         {
-            std::copy(sDecodedAcf.begin(), sDecodedAcf.end(),
-                      std::back_inserter(decodedAcf));
+            std::ranges::copy(sDecodedAcf, std::back_inserter(decodedAcf));
         }
         catch (const std::exception& e)
         {
