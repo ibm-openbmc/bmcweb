@@ -5,6 +5,7 @@
 
 #include "app.hpp"
 #include "async_resp.hpp"
+#include "bios.hpp"
 #include "error_messages.hpp"
 #include "http_request.hpp"
 #include "query.hpp"
@@ -84,7 +85,7 @@ inline void handleMessageRoutesMessageRegistryFileGet(
                                    registry);
         return;
     }
-    if (registry == "OpenBMC")
+    if (registry == "OpenBMC" || registry == "BiosAttributeRegistry")
     {
         dmtf.clear();
     }
@@ -136,6 +137,13 @@ inline void handleMessageRegistryGet(
 {
     if (!redfish::setUpRedfishRoute(app, req, asyncResp))
     {
+        return;
+    }
+
+    if (registry == "BiosAttributeRegistry" &&
+        registryMatch == "BiosAttributeRegistry")
+    {
+        handleBiosAttributeRegistryGet(app, req, asyncResp);
         return;
     }
 
