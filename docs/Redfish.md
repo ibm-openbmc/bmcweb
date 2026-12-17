@@ -302,6 +302,7 @@ Fields common to all schemas
 
 - HotPluggable
 - Lanes
+- Location/PartLocation/ServiceLabel
 - LocationIndicatorActive
 - PCIeType
 - SlotType
