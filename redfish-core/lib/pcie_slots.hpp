@@ -117,7 +117,7 @@ inline void doLinkAssociatedDiskBackplaneToChassis(
         return;
     }
 
-    auto it = std::find(assemblyList.begin(), assemblyList.end(), drivePath);
+    auto it = std::ranges::find(assemblyList, drivePath);
     if (it == assemblyList.end())
     {
         BMCWEB_LOG_ERROR("Drive path {} not found in the assembly list",
