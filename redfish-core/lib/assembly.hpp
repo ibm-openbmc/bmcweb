@@ -4,6 +4,7 @@
 
 #include "app.hpp"
 #include "assembly_battery_cm.hpp"
+#include "assembly_panel_cm.hpp"
 #include "async_resp.hpp"
 #include "dbus_singleton.hpp"
 #include "dbus_utility.hpp"
@@ -122,6 +123,8 @@ inline void afterGetDbusObject(
                     asyncResp, object, assembly,
                     sdbusplus::object_path(assembly).filename(),
                     assemblyJsonPtr);
+                getReadyToRemoveOfPanel(asyncResp, serviceName, assembly,
+                                        assemblyJsonPtr);
             }
             else if (interface ==
                      "xyz.openbmc_project.State.Decorator.OperationalStatus")
@@ -332,10 +335,17 @@ inline void afterHandleChassisAssemblyPatch(
                 // special case of the tod_battery ReadyToRemove property only
                 // works when there is only ONE adcsensor handled by the
                 // adcsensor application.
-                if (sdbusplus::message::object_path(assembly).filename() ==
-                    "tod_battery")
+                std::string fru =
+                    sdbusplus::message::object_path(assembly).filename();
+                if (fru == "tod_battery")
                 {
                     doBatteryCM(asyncResp, assembly, *readyToRemove);
+                }
+                else if (fru == "panel0" || fru == "panel1")
+                {
+                    // Special handling for LCD and base panel. This is required
+                    // to support concurrent maintenance for base and LCD panel.
+                    doPanelCM(asyncResp, assembly, *readyToRemove);
                 }
                 else
                 {
