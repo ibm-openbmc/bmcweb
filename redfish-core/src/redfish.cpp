@@ -57,6 +57,7 @@
 #include "switch_port.hpp"
 #include "systems.hpp"
 #include "systems_logservices_audit.hpp"
+#include "systems_logservices_celog.hpp"
 #include "systems_logservices_dbus_eventlog.hpp"
 #include "systems_logservices_dump.hpp"
 #include "systems_logservices_hostlogger.hpp"
@@ -160,6 +161,13 @@ RedfishService::RedfishService(App& app)
 
     if constexpr (BMCWEB_REDFISH_DUMP_LOG)
     {
+        requestRoutesCELogService(app);
+        requestRoutesDBusCELogServiceActionsClear(app);
+        requestRoutesDBusCELogEntryCollection(app);
+        requestRoutesDBusCELogEntry(app);
+        requestRoutesDBusCELogEntryDownload(app);
+        requestRoutesDBusCELogEntryDownloadPelJson(app);
+
         requestRoutesSystemsLogServicesDump(app);
 
         requestRoutesManagersLogServicesDumpAndFaultLog(app);
