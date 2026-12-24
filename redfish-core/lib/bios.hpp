@@ -331,11 +331,11 @@ inline void afterGetBiosBaseTableRegistry(
             const std::string* defValue = std::get_if<std::string>(
                 &std::get<biosBaseDefaultValue>(item.second));
 
-            if (currValue && !currValue->empty())
+            if ((currValue != nullptr) && !currValue->empty())
             {
                 attributeItem["CurrentValue"] = *currValue;
             }
-            if (defValue && !defValue->empty())
+            if ((defValue != nullptr) && !defValue->empty())
             {
                 attributeItem["DefaultValue"] = *defValue;
             }
@@ -347,8 +347,10 @@ inline void afterGetBiosBaseTableRegistry(
             const int64_t* defValue = std::get_if<int64_t>(
                 &std::get<biosBaseDefaultValue>(item.second));
 
-            attributeItem["CurrentValue"] = currValue ? *currValue : 0;
-            attributeItem["DefaultValue"] = defValue ? *defValue : 0;
+            attributeItem["CurrentValue"] =
+                (currValue != nullptr) ? *currValue : 0;
+            attributeItem["DefaultValue"] =
+                (defValue != nullptr) ? *defValue : 0;
         }
         else if (attrType == "Boolean")
         {
@@ -389,7 +391,7 @@ inline void afterGetBiosBaseTableRegistry(
             {
                 const std::string* currValue =
                     std::get_if<std::string>(&std::get<optItemValue>(optItem));
-                if (currValue)
+                if (currValue != nullptr)
                 {
                     optItemJson["ValueName"] = *currValue;
                     optionsArray.push_back(optItemJson);
@@ -399,7 +401,7 @@ inline void afterGetBiosBaseTableRegistry(
             {
                 const int64_t* currValue =
                     std::get_if<int64_t>(&std::get<optItemValue>(optItem));
-                if (currValue)
+                if (currValue != nullptr)
                 {
                     attributeItem[optItemTypeRedfish] = *currValue;
                 }
