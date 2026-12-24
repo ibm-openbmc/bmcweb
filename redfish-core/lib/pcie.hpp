@@ -769,6 +769,8 @@ inline void afterGetValidPcieDevicePath(
     getPCIeDeviceSlotPath(
         pcieDevicePath, asyncResp,
         std::bind_front(afterGetPCIeDeviceSlotPath, asyncResp));
+    name_utils::getPrettyName(asyncResp,service, pcieDevicePath,
+                             nlohmann::json::json_pointer{"/Name"});
 }
 
 inline void handlePCIeDeviceGet(
