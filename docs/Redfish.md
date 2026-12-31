@@ -302,6 +302,8 @@ Fields common to all schemas
 
 - HotPluggable
 - Lanes
+- Links/Processors
+- `Links/Processors@odata.count`
 - Location/PartLocation/ServiceLabel
 - LocationIndicatorActive
 - PCIeType
